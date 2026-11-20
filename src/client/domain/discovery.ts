@@ -1,4 +1,4 @@
-import type { DungeonLayout, GraphNode, Point } from "../types";
+import type { DungeonLayout, GraphNode, LayoutLink, Point } from "../types";
 import type { CorridorJunction } from "./corridor-junctions";
 import { pointInCorridor, pointNearDirectDoor } from "./geometry";
 import { WORLD_GEOMETRY } from "./world-specs";
@@ -53,4 +53,68 @@ export function discoveriesAtPoint(
     for (const id of junction.linkIds) if (!corridorKnown(id)) newCorridors.add(id);
   }
   return { rooms: [...newRooms.values()], corridors: [...newCorridors] };
+}
+
+/** Opening a script doorway releases the other script rooms on its connected corridor floor. */
+export function scriptDoorAmbush(
+  layout: DungeonLayout,
+  junctions: readonly CorridorJunction[],
+  visitedRooms: ReadonlySet<number>,
+  visitedCorridors: ReadonlySet<string>,
+  discovery: { rooms: readonly GraphNode[]; corridors: readonly string[] },
+): { rooms: GraphNode[]; corridors: string[] } | null {
+  const discoveredRooms = new Set(discovery.rooms.map(room => room.id));
+  const discoveredCorridors = new Set(discovery.corridors);
+  const scriptEnds = (link: LayoutLink): GraphNode[] =>
+    [link.source, link.target].filter(room => room.tag === "script" && !room.isBossArena);
+  const opening = layout.links.filter(link => !link.direct && scriptEnds(link).some(room =>
+    (visitedRooms.has(room.id) || discoveredRooms.has(room.id)) &&
+    (visitedCorridors.has(link.id) || discoveredCorridors.has(link.id)) &&
+    !(visitedRooms.has(room.id) && visitedCorridors.has(link.id))));
+  if (!opening.length) return null;
+
+  const linksById = new Map(layout.links.filter(link => !link.direct).map(link => [link.id, link]));
+  const neighbors = new Map([...linksById.keys()].map(id => [id, new Set<string>()]));
+  const connect = (first: string, second: string): void => {
+    neighbors.get(first)?.add(second);
+    neighbors.get(second)?.add(first);
+  };
+  const forks = new Map<string, string>();
+  for (const link of linksById.values()) {
+    if (!link.forkId) continue;
+    const sibling = forks.get(link.forkId);
+    if (sibling) connect(link.id, sibling);
+    else forks.set(link.forkId, link.id);
+  }
+  for (const junction of junctions) connect(...junction.linkIds);
+
+  const rooms = new Map<number, GraphNode>();
+  const corridors = new Set<string>();
+  const checked = new Set<string>();
+  let ambush = false;
+  for (const trigger of opening) {
+    if (checked.has(trigger.id)) continue;
+    const component: LayoutLink[] = [];
+    const pending = [trigger.id];
+    while (pending.length) {
+      const id = pending.pop()!;
+      if (checked.has(id)) continue;
+      checked.add(id);
+      const link = linksById.get(id);
+      if (!link) continue;
+      component.push(link);
+      pending.push(...neighbors.get(id) ?? []);
+    }
+    const scriptRooms = new Map<number, GraphNode>();
+    for (const link of component) for (const room of scriptEnds(link)) scriptRooms.set(room.id, room);
+    // A lone script room still follows ordinary doorway discovery. Only sound
+    // the alert if the group opens at least one door beyond the triggering one.
+    if (scriptRooms.size < 2 || !component.some(link => scriptEnds(link).some(room =>
+      !(visitedRooms.has(room.id) || discoveredRooms.has(room.id)) ||
+      !(visitedCorridors.has(link.id) || discoveredCorridors.has(link.id))))) continue;
+    ambush = true;
+    for (const room of scriptRooms.values()) if (!visitedRooms.has(room.id)) rooms.set(room.id, room);
+    for (const link of component) if (!visitedCorridors.has(link.id)) corridors.add(link.id);
+  }
+  return ambush ? { rooms: [...rooms.values()], corridors: [...corridors] } : null;
 }

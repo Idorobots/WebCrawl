@@ -14,7 +14,7 @@ type TestWindow = Window & {
     layout(): DungeonLayout;
     securityDoors(): SecurityDoor[];
     lastMonsterPathSearchAt(id: string): number | undefined;
-    monsters(): Pick<Monster, "id" | "kind" | "x" | "y" | "spawnCorridorId" | "active" | "dead">[];
+    monsters(): Pick<Monster, "id" | "kind" | "x" | "y" | "roomId" | "spawnCorridorId" | "active" | "dead">[];
     scenery(): Pick<Decoration, "id" | "definitionId" | "x" | "y" | "roomId" | "corridorId" | "destructible" | "destroyed" | "roomAmbush">[];
     loot(): Array<Point & { id: string; kind: string; placement: string | null; powerup: PowerupKind | null }>;
     teleportPlayerTo(x: number, y: number): void;
@@ -38,10 +38,10 @@ const html = `<body><nav><ul>${Array.from({ length: 12 }, (_, index) =>
   `<article id="entry-${index}"><h1>Article ${index}</h1><p>First paragraph.</p><p>Second paragraph.</p></article>`
 ).join("")}</main></body>`;
 
-async function openFixture(page: Page, fixtureUrl = url) {
+async function openFixture(page: Page, fixtureUrl = url, fixtureHtml = html) {
   await page.addInitScript(key => localStorage.setItem(key, "low"), LIGHT_DETAIL_STORAGE_KEY);
-  await page.route("**/api/fetch?**", route => route.fulfill({ contentType: "text/html", body: html }));
-  await page.route("https://example.com/**", route => route.fulfill({ contentType: "text/html", body: html }));
+  await page.route("**/api/fetch?**", route => route.fulfill({ contentType: "text/html", body: fixtureHtml }));
+  await page.route("https://example.com/**", route => route.fulfill({ contentType: "text/html", body: fixtureHtml }));
   await page.goto("/");
   await page.getByRole("button", { name: "Sign In" }).click();
   await page.locator("#welcomeUrlInput").fill(fixtureUrl);
@@ -58,6 +58,72 @@ const revisitFloor = (page: Page) => page.evaluate(async () => {
   const api = (window as unknown as TestWindow).__webcrawlTest;
   await api.navigate("https://example.com/another-floor");
   await api.goBack();
+});
+
+test("opening one script doorway opens its connected siblings and plays one alert", async ({ page }) => {
+  test.setTimeout(90_000);
+  const fixture = `<body><main>${Array.from({ length: 12 }, (_, index) =>
+    `<script>function room${index}(){ return ${index}; }</script>`).join("")}</main></body>`;
+  await openFixture(page, `${url}-scripts`, fixture);
+  const setup = await page.evaluate(() => {
+    const { __webcrawlTest: api, __webcrawlScene: scene } = window as unknown as TestWindow;
+    api.setPlayerInvulnerable(true);
+    api.setMonsterAggroRadius(0);
+    const sounds: string[] = [];
+    const add = scene.sound.add.bind(scene.sound);
+    scene.sound.add = ((key, config) => {
+      if (key === "sfx-script-alert") sounds.push(key);
+      return add(key, config);
+    }) as typeof scene.sound.add;
+    (window as unknown as Window & { __scriptAlerts: string[] }).__scriptAlerts = sounds;
+    const layout = api.layout();
+    const forks = new Map<string, DungeonLayout["links"]>();
+    for (const link of layout.links) {
+      if (!link.forkId || link.source.tag === "script" || link.target.tag !== "script" || link.target.isBossArena) continue;
+      const links = forks.get(link.forkId) ?? [];
+      links.push(link);
+      forks.set(link.forkId, links);
+    }
+    const group = [...forks.values()].find(links => links.length >= 2 &&
+      links.some(link => api.monsters().some(monster => monster.roomId === link.target.id && !monster.spawnCorridorId)));
+    if (!group) return null;
+    return { source: { x: group[0]!.source.x, y: group[0]!.source.y },
+      links: group.map(link => ({ id: link.id, targetId: link.target.id,
+        start: link.points[0]!, end: link.points.at(-1)!, direction: link.direction,
+        targetDirection: link.targetDirection! })) };
+  });
+  expect(setup).not.toBeNull();
+  const group = setup!;
+  await teleport(page, group.source);
+  const first = group.links[0]!;
+  const inward = { N: { x: 0, y: -1 }, S: { x: 0, y: 1 }, E: { x: 1, y: 0 }, W: { x: -1, y: 0 } }[first.direction];
+  await teleport(page, { x: first.start.x + inward.x * 61,
+    y: first.start.y + inward.y * 61 + (inward.x ? WORLD_GEOMETRY.verticalDoorPassableOffsetY : 0) });
+  const before = await page.evaluate(() => ({
+    alerts: (window as unknown as Window & { __scriptAlerts: string[] }).__scriptAlerts.length,
+    monsters: (window as unknown as TestWindow).__webcrawlTest.monsters(),
+  }));
+  expect(before.alerts).toBe(0);
+  const approach = { N: { x: 0, y: 1 }, S: { x: 0, y: -1 }, E: { x: -1, y: 0 }, W: { x: 1, y: 0 } }[first.targetDirection];
+  await teleport(page, { x: first.end.x + approach.x * 61,
+    y: first.end.y + approach.y * 61 + (approach.x ? WORLD_GEOMETRY.verticalDoorPassableOffsetY : 0) });
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as Window & { __scriptAlerts: string[] }).__scriptAlerts.length)).toBe(1);
+  const after = await page.evaluate(() => (window as unknown as TestWindow).__webcrawlTest.monsters());
+  const siblings = new Set(group.links.map(link => link.targetId));
+  const newlyActive = after.filter(monster => siblings.has(monster.roomId) && !monster.spawnCorridorId &&
+    !before.monsters.find(previous => previous.id === monster.id)?.active && monster.active);
+  expect(newlyActive.length).toBeGreaterThan(0);
+  const second = group.links[1]!;
+  const half = doorModuleStyles(second.targetDirection, WORLD_GEOMETRY.segmentSize)[0]!;
+  await expect.poll(() => page.evaluate(({ x, y, asset }) =>
+    (window as unknown as TestWindow).__webcrawlScene.children.list.some(object => {
+      const image = object as import("phaser").GameObjects.Image;
+      return image.x === x && image.y === y && image.texture?.key === `asset:${asset}`;
+    }), { x: second.end.x + half.offsetX, y: second.end.y + half.offsetY, asset: half.asset })).toBe(true);
+  await revisitFloor(page);
+  expect(await page.evaluate(() =>
+    (window as unknown as Window & { __scriptAlerts: string[] }).__scriptAlerts.length)).toBe(1);
 });
 
 test("compound corridors reveal furnishings, rooms show debris, and security doors trap encounters", async ({ page }) => {

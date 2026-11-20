@@ -197,6 +197,7 @@ const ONE_SHOT_SOUNDS: Readonly<Record<string, string>> = {
   "sfx-portal-down": "sounds/scenery/portal/teleport_down.mp3",
   "sfx-portal-activation": "sounds/alerts/access_granted.mp3",
   "sfx-portal-shutdown": "sounds/alerts/system_infiltrated.mp3",
+  "sfx-script-alert": "sounds/alerts/script_alert.mp3",
   "sfx-spawner-spawn": "sounds/scenery/spawner/spawn.mp3",
   "sfx-door-open": "sounds/scenery/doors/door_open.mp3",
   "sfx-door-close": "sounds/scenery/doors/door_close.mp3",
@@ -842,6 +843,10 @@ export class PhaserRenderer {
 
   playPortalShutdownSound(): void {
     this.playOneShot("sfx-portal-shutdown", 1);
+  }
+
+  playScriptAlertSound(): void {
+    this.playOneShot("sfx-script-alert", 1);
   }
 
   setPortalStartupPreview(preview: boolean): void {

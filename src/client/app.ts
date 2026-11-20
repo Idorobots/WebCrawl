@@ -66,7 +66,7 @@ import {
 } from "./domain/combat";
 import { beginCrowdDetour, continueCrowdDetour } from "./domain/crowd-navigation";
 import { connectedRoomAdjacency, corridorJunctions, type CorridorJunction } from "./domain/corridor-junctions";
-import { discoveriesAtPoint } from "./domain/discovery";
+import { discoveriesAtPoint, scriptDoorAmbush } from "./domain/discovery";
 import { arenaEntrances, isNearArenaEntrance, playerBeyondArenaDoors } from "./domain/arena-entrances";
 import { FloorGeometry } from "./domain/floor-geometry";
 import {
@@ -706,22 +706,39 @@ function markVisited(room: GraphNode | null): void {
 function revealRoomsFromCorridor(x: number, y: number): void {
   if (!currentLayout) return;
   const discovery = discoveriesAtPoint(currentLayout, currentCorridorJunctions, { x, y }, visitedRooms, visitedCorridors);
-  for (const id of discovery.corridors) visitedCorridors.add(id);
-  if (discovery.corridors.length) {
+  const ambush = scriptDoorAmbush(currentLayout, currentCorridorJunctions, visitedRooms, visitedCorridors, discovery);
+  const rooms = [...new Map([...discovery.rooms, ...(ambush?.rooms ?? [])].map(room => [room.id, room])).values()]
+    .filter(room => !visitedRooms.has(room.id));
+  const corridors = [...new Set([...discovery.corridors, ...(ambush?.corridors ?? [])])]
+    .filter(id => !visitedCorridors.has(id));
+  if (!rooms.length && !corridors.length) return;
+
+  for (const id of corridors) visitedCorridors.add(id);
+  for (const room of rooms) visitedRooms.add(room.id);
+  if (rooms.length) {
+    sharedMonsterPaths.clear();
+    roomRoutingDirty = true;
+    if (currentPageUrl) discoveredRoomsByPage.set(currentStateId ?? currentPageUrl, new Set(visitedRooms));
+  }
+  if (corridors.length) {
     const key = currentStateId ?? currentPageUrl;
     if (key) discoveredCorridorsByPage.set(key, new Set(visitedCorridors));
-    updateFogOfWar();
-    const revealed = new Set(discovery.corridors);
-    activateMonsters(monster => Boolean(monster.spawnCorridorId && revealed.has(monster.spawnCorridorId)));
-    updateSecurityDoors();
-    if (currentDecorations.some(item => item.corridorId && revealed.has(item.corridorId) && !isSecurityDoor(item))) {
-      renderDecorations();
-    }
-    if (updateFloorPortals() || currentLoot.some(item => item.corridorId && revealed.has(item.corridorId))) {
-      renderInteractiveObjects();
-    }
   }
-  for (const room of discovery.rooms) markVisited(room);
+  updateFogOfWar();
+  if (ambush) renderer.playScriptAlertSound();
+  const revealedRooms = new Set(rooms.map(room => room.id));
+  const revealedCorridors = new Set(corridors);
+  activateMonsters(monster => monster.spawnCorridorId
+    ? revealedCorridors.has(monster.spawnCorridorId)
+    : revealedRooms.has(monster.spawnRoomId) && currentRoomsById.get(monster.spawnRoomId)?.isBossArena !== true);
+  if (corridors.length) updateSecurityDoors();
+  if (rooms.length || currentDecorations.some(item => item.corridorId && revealedCorridors.has(item.corridorId) && !isSecurityDoor(item))) {
+    renderDecorations();
+  }
+  const portalsChanged = updateFloorPortals();
+  if (rooms.length || portalsChanged || currentLoot.some(item => item.corridorId && revealedCorridors.has(item.corridorId))) {
+    renderInteractiveObjects();
+  }
 }
 
 function updateCurrentRoom(): void {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { discoveriesAtPoint } from "../../src/client/domain/discovery";
+import { discoveriesAtPoint, scriptDoorAmbush } from "../../src/client/domain/discovery";
 import { WORLD_GEOMETRY } from "../../src/client/domain/world-specs";
 import type { DungeonLayout, GraphNode } from "../../src/client/types";
 
@@ -50,5 +50,63 @@ describe("doorway discovery", () => {
       [{ point: { x: 2 * s, y: 0 }, linkIds: ["hall", "crossing"] }],
       { x: 2 * s, y: 0 }, new Set([0]), new Set(["hall"])))
       .toEqual({ rooms: [], corridors: ["crossing"] });
+  });
+});
+
+describe("connected script-door ambush", () => {
+  const first = { ...target, tag: "script" };
+  const second = { ...target, id: 2, tag: "script" };
+  const crossing = { ...target, id: 3, tag: "script" };
+  const separate = { ...target, id: 4, tag: "script" };
+  const arena = { ...target, id: 5, tag: "script", isBossArena: true };
+  const links: DungeonLayout["links"] = [
+    { ...layout.links[0]!, id: "first", target: first, forkId: "shared" },
+    { ...layout.links[0]!, id: "second", target: second, forkId: "shared" },
+    { ...layout.links[0]!, id: "crossing", target: crossing },
+    { ...layout.links[0]!, id: "separate", target: separate },
+    { ...layout.links[0]!, id: "arena", target: arena, forkId: "shared" },
+  ];
+  const complex: DungeonLayout = { nodes: [source, first, second, crossing, separate, arena],
+    links, hiddenCount: 0 };
+  const junctions = [{ point: { x: 2 * s, y: 0 }, linkIds: ["second", "crossing"] as [string, string] }];
+
+  it("opens all script doors along connected forks and junctions when one is approached", () => {
+    const visitedRooms = new Set([source.id]);
+    const visitedCorridors = new Set(["first"]);
+    const discovery = { rooms: [first], corridors: [] };
+    const ambush = scriptDoorAmbush(complex, junctions, visitedRooms, visitedCorridors, discovery);
+    expect(ambush?.rooms.map(room => room.id).sort()).toEqual([first.id, second.id, crossing.id]);
+    expect(ambush?.corridors.sort()).toEqual(["second", "crossing", "arena"].sort());
+    expect(visitedRooms).toEqual(new Set([source.id]));
+    expect(visitedCorridors).toEqual(new Set(["first"]));
+  });
+
+  it("waits for an actual script doorway opening and does not repeat after discovery", () => {
+    const visitedRooms = new Set([source.id]);
+    const corridors = new Set(["first"]);
+    expect(scriptDoorAmbush(complex, junctions, visitedRooms, corridors, { rooms: [], corridors: [] })).toBeNull();
+    expect(scriptDoorAmbush(complex, junctions, visitedRooms, new Set(), { rooms: [], corridors: ["first"] }))
+      .toBeNull();
+    expect(scriptDoorAmbush(complex, junctions, visitedRooms, new Set(["separate"]),
+      { rooms: [separate], corridors: [] })).toBeNull();
+    expect(scriptDoorAmbush(complex, junctions, new Set([0, 1, 2, 3]),
+      new Set(["first", "second", "crossing", "arena"]), { rooms: [], corridors: [] })).toBeNull();
+  });
+
+  it("opens a sibling's closed corridor door even if its room was already visited", () => {
+    const ambush = scriptDoorAmbush(complex, junctions, new Set([0, 1, 2, 3]), new Set(["first"]),
+      { rooms: [], corridors: ["second"] });
+    expect(ambush?.rooms).toEqual([]);
+    expect(ambush?.corridors).toContain("crossing");
+  });
+
+  it("triggers when entering a corridor from a known script room, but not from a boss arena", () => {
+    const visitedRooms = new Set([source.id, first.id]);
+    expect(scriptDoorAmbush(complex, junctions, visitedRooms, new Set(),
+      { rooms: [], corridors: ["first"] })?.rooms.map(room => room.id).sort())
+      .toEqual([second.id, crossing.id]);
+    const bossOnly: DungeonLayout = { ...complex, links: [links[4]!, links[3]!] };
+    expect(scriptDoorAmbush(bossOnly, [], new Set([source.id, arena.id]), new Set(),
+      { rooms: [], corridors: ["arena"] })).toBeNull();
   });
 });
