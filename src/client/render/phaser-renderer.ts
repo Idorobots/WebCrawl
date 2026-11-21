@@ -181,7 +181,7 @@ const CORRIDOR_LIGHT_SPACING = 240;
 const CORRIDOR_LIGHT_CULL_CELL = CORRIDOR_LIGHT_SPACING / 2;
 const SHOW_DEBUG_GEOMETRY = import.meta.env.VITE_DEBUG_HITBOXES === "true";
 
-const STATION_AMBIENT_VOLUME = 0.45;
+const STATION_AMBIENT_VOLUME = 0.6;
 const STATION_AMBIENT_FADE_MS = 750;
 
 // Spawner sequence: discharge flash and brief ready flash after the monster
