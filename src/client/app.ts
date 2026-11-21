@@ -94,7 +94,8 @@ import {
   sceneryAmbushOutcome,
   sceneryAmbushPowerupDrop,
 } from "./domain/generation";
-import { buildSecurityDoors, isSecurityDoor, SECURITY_DOOR_RADIUS, type SecurityDoor } from "./domain/corridor-encounters";
+import { approachRoomSecurityDoor, buildSecurityDoors, isSecurityDoor, securityDoorCanSeal,
+  SECURITY_DOOR_RADIUS, type SecurityDoor } from "./domain/corridor-encounters";
 import { contentPagesForRoom, domToGraph } from "./domain/graph";
 import { layoutOrthogonal } from "./domain/layout";
 import { advanceMonsterStatuses, applyBulletStatuses, monsterMovementSpeed, stunMonster } from "./domain/monster-status";
@@ -1407,6 +1408,7 @@ function saveObstacleState(item: Decoration): void {
   obstacleStateMapForPage(currentPageUrl).set(item.id, {
     hp: item.hp,
     destroyed: item.destroyed,
+    roomDoorOpened: isSecurityDoor(item) ? item.roomDoorOpened : undefined,
     contentUnlocked: item.contentUnlocked,
     spawnedCount: item.spawnedCount,
     vendingRemaining: item.vendingRemaining,
@@ -1499,6 +1501,7 @@ function renderBulletImpact(bullet: Bullet): void {
 }
 
 function damageObstacle(item: Decoration, amount: number, bullet?: Bullet, pendingAmbushes?: Decoration[]): void {
+  if (isSecurityDoor(item) && !securityDoorCanSeal(item, performance.now())) return;
   if (!applyObstacleDamage(item, amount)) return;
 
   if (isSecurityDoor(item)) {
@@ -2972,9 +2975,13 @@ function requestPlayerShot(): void {
 }
 
 function updateSecurityDoors(): void {
+  const now = performance.now();
   for (const door of currentSecurityDoors.values()) {
-    if (door.hp <= 0 || !visitedCorridors.has(door.linkId)) continue;
-    const threatened = currentMonsters.some(monster => monster.active && !monster.dead &&
+    const known = visitedCorridors.has(door.linkId) || (door.roomDoorRoomId !== undefined &&
+      (visitedRooms.has(door.roomDoorRoomId) || visitedRooms.has(door.roomDoorSourceId ?? -1)));
+    if (door.hp <= 0 || !known) continue;
+    if (approachRoomSecurityDoor(door, player, now)) saveObstacleState(door);
+    const threatened = securityDoorCanSeal(door, now) && currentMonsters.some(monster => monster.active && !monster.dead &&
       distanceSquared(monster, door.position) <= SECURITY_DOOR_RADIUS ** 2);
     const leaf = securityDoorLeafFootprint(door);
     // Let actors already crossing clear the doorway before making it solid.
@@ -2994,7 +3001,9 @@ function handleSecurityDoorPursuit(monster: Monster, dt: number, timestamp: numb
   let blocker: { door: SecurityDoor; leaf: WallRect; distance: number } | undefined;
   for (const leaf of leaves) {
     const door = currentSecurityDoors.get(leaf.securityDoorId!);
-    if (!door || door.destroyed || !visitedCorridors.has(door.linkId)) continue;
+    if (!door || door.destroyed || !securityDoorCanSeal(door, timestamp) ||
+        (!visitedCorridors.has(door.linkId) && !visitedRooms.has(door.roomDoorRoomId ?? -1) &&
+          !visitedRooms.has(door.roomDoorSourceId ?? -1))) continue;
     const axis = door.side === "E" ? "x" : "y";
     const lateral = axis === "x" ? "y" : "x";
     const midline = axis === "x" ? leaf.x + leaf.width / 2 : leaf.y + leaf.height / 2;

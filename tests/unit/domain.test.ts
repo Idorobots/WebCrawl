@@ -73,7 +73,8 @@ import {
 } from "../../src/client/domain/generation";
 import { coalesceLeaves, contentPagesForRoom, domToGraph } from "../../src/client/domain/graph";
 import { ARENA_ENTRANCE_KEEP_OUT_DISTANCE } from "../../src/client/domain/arena-entrances";
-import { buildSecurityDoors, CORRIDOR_ENCOUNTER_CLEARANCE, SECURITY_DOOR_MAX_HP } from "../../src/client/domain/corridor-encounters";
+import { approachRoomSecurityDoor, buildSecurityDoors, CORRIDOR_ENCOUNTER_CLEARANCE,
+  ROOM_SECURITY_DOOR_ARM_DELAY_MS, securityDoorCanSeal, SECURITY_DOOR_MAX_HP } from "../../src/client/domain/corridor-encounters";
 import { stableHash } from "../../src/client/domain/hash";
 import { worldPoint } from "../../src/client/domain/object-geometry";
 import { corridorEndpoints, corridorIntersectsRoom, corridorLength, doorCapacity, doorPositionForSlot, layoutOrthogonal } from "../../src/client/domain/layout";
@@ -1745,6 +1746,37 @@ describe("deterministic room contents", () => {
     expect(doorsFor(6)).toHaveLength(1);
     expect(doorsFor(14)).toHaveLength(2);
     expect(doorsFor(40)).toHaveLength(3);
+  });
+
+  it("replaces some regular room entrances with persisted, initially closed security doors", () => {
+    const s = ENVIRONMENT_SEGMENT_SIZE;
+    const root = node(0, null, 0);
+    const targets = Array.from({ length: 24 }, (_, index) => node(index + 1, 0, 1,
+      { lootSeed: index + 1, tag: index === 0 ? "script" : "section" }));
+    const links: LayoutLink[] = targets.map((target, index) => ({
+      id: `entrance-${index}`, source: root, target, direction: "E", ownerRoomId: root.id,
+      width: 2 * s, direct: true, points: [{ x: (index + 1) * 5 * s, y: 0 }, { x: (index + 1) * 5 * s, y: 0 }],
+    }));
+    const layout = { nodes: [root, ...targets], links, hiddenCount: 0 };
+    const doors = buildSecurityDoors(layout, new Map());
+    expect(doors.length).toBeGreaterThan(0);
+    expect(doors.length).toBeLessThan(targets.length - 1);
+    expect(doors.every(door => door.roomDoorRoomId !== undefined && door.roomDoorRoomId !== 1 &&
+      door.roomDoorOpened === false && door.roomDoorSourceId === root.id)).toBe(true);
+    const door = doors[0]!;
+    expect(approachRoomSecurityDoor(door, { x: door.x + 3 * s, y: door.y }, 1000)).toBe(false);
+    expect(securityDoorCanSeal(door, 1000)).toBe(false);
+    expect(approachRoomSecurityDoor(door, { x: door.x + s, y: door.y }, 1000)).toBe(true);
+    expect(approachRoomSecurityDoor(door, door.position, 1001)).toBe(false);
+    expect(securityDoorCanSeal(door, 1000 + ROOM_SECURITY_DOOR_ARM_DELAY_MS - 1)).toBe(false);
+    expect(securityDoorCanSeal(door, 1000 + ROOM_SECURITY_DOOR_ARM_DELAY_MS)).toBe(true);
+    expect(buildSecurityDoors(layout, new Map([[door.id, {
+      hp: 7, destroyed: false, roomDoorOpened: true,
+    }]])).find(restored => restored.id === door.id)).toMatchObject({
+      hp: 7, roomDoorOpened: true, armedAt: 0,
+    });
+    const walls = buildWallFootprints(layout, doors);
+    expect(walls).toEqual(buildWallFootprints(layout)); // The existing room jambs aren't duplicated.
   });
 
   it("spaces scenery along long and turning corridors without stacking props", () => {

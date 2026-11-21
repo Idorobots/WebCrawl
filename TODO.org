@@ -1287,11 +1287,16 @@ We'll need the following additions to the player state:
 - After the level boss is defeated, all rooms on the minimap should be updated with portal icons (colored triangles).
 
 * Gameplay mechanics
+- In complex corridors, some doors should open at the same time - releasing monsters into the corridor for the player to fend off as an ambush. Let's say, that all connected rooms built out of a `script` tag should open at the same time. All connected doors should open when the player opens any one of them. When this happens, let's play the sounds/alerts/alert1 sound.
+
+- Security doors on regular rooms - it would be nice if some regular doors in rooms could be replaced with security doors. These should remain closed initially, and open whenever the player approaches the room. The door light while the connected room is unexplored should be green. After initial opening the door should work exactly the same as regular security doors - when there are monsters nearby, they should close and become destructible. We might consider a small delay before the doors start working as security doors, so that we can trap the player inside of the room.
+
+* Gameplay mechanics
+
 - Make it possible to shoot at the floor - each player bullet spawned should be emitted towards a target point. If it intersects a blocking scenery/enemies then it deals damage to those. Non-blocking scenery doesn't get damaged, unless explicitly targetted.
-- In complex corridors, some doors should open at the same time - releasing monsters into the corridor for the player to fend off as an ambush.
 - Powerup vending machine?
-- Security doors on regular rooms.
 - Something with pipes and water - having to repair pipeline sections & cables to power a datacenter.
+- Doors that require a key-card that needs to be found somewhere on the level.
 
 * DONE UI improvements
 :LOGBOOK:
@@ -1516,9 +1521,15 @@ slowly from further away. Let's start with 3 bullets and increase that by 1 bull
 - Monsters should not spawn near the arena entrance and nevers spawn outside of the arena.
 
 * Boss fights continued
-- Should play one of the alert sounds while the boss fight is starting and then transition to the boss music.
-- Before activating the boss "animate" it by shaking the sprite around while the alert sound is playing.
-- After the boss is activated, play boss music until the boss is killed (or the player is killed).
+- Initially, the boss arena light should be white. It should turn red when the boss fight starts.
+
+- When the player enters a boss arena and the doors lock behind them, the sounds/alerts/boss_alert sound should start playing.
+
+- Before activating the enemies "animate" them by shaking their sprites around while the alert sound is playing. The shaking should be minimal initially, but increase with the alert duration. Once the sound finishes, show the explosion effect on each enemy that activates as if they burst out of a confinement.
+
+- After the boss is activated, play boss music until the boss & its minions are killed (or the player is killed). Use the sounds from sounds/boss in random order throughout the boss battle. The volume should be fairly low, as to keep the music in the background. Each start and end should fade in/out in volume to flow better from one song to another.
+
+- The boss battle is considered done when the room is cleared - the boss is killed and no other enemies remain in the boss arena. This condition should also be true for the opening of the arena doors.
 
 * Room layout
 - We currently have different hard-coded shapes of rooms, but it would be nice to be able to build arbitrary shapes out of tiles of floors and walls. The layout engine should first plan the level map and generate room shapes, then connect them with corridors. Each corridor should start and end with a door, either horizontal or vertical. Rooms & corridors should be constructed in such a fashion, that they can all be enclosed with tiled wall pieces.
@@ -1644,6 +1655,7 @@ Use the sprites in scenery/vending/vending*.png and debris debris/vending*.png f
 
 * Audio bugs
 - Machine beeps ambient loop is not a loop.
+- Sounds from afar are too loud. These sholud be lower voluem the farther away they are.
 
 * Soundscape
 - Add random "scary" sounds that play on occasion.

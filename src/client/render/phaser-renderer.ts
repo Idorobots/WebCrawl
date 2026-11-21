@@ -399,6 +399,7 @@ export class PhaserRenderer {
   onDoorCollisionChanged: ((footprints: WallRect[]) => void) | null = null;
   private doors: DoorEntry[] = [];
   private securityDoorModels: readonly SecurityDoor[] = [];
+  private roomSecurityDoorKeys = new Set<string>();
   private securityDoors = new Map<string, DoorEntry>();
   private background: Phaser.GameObjects.TileSprite | null = null;
   private backgroundAsset: string = ASSETS.backgroundTechTile;
@@ -1056,6 +1057,12 @@ export class PhaserRenderer {
       this.host.dataset.firstDoorY = String(Math.round(firstExit.points[0]!.y));
     }
     this.securityDoorModels = securityDoors;
+    this.roomSecurityDoorKeys = new Set(securityDoors.flatMap(door => {
+      if (door.roomDoorRoomId === undefined) return [];
+      const point = `${door.position.x}:${door.position.y}`;
+      return [`${door.roomDoorRoomId}:${point}`,
+        ...(door.roomDoorSourceId === undefined ? [] : [`${door.roomDoorSourceId}:${point}`])];
+    }));
     this.drawWorld();
   }
 
@@ -1195,7 +1202,8 @@ export class PhaserRenderer {
     for (const module of buildRoomWalls(room, doors, SEGMENT_SIZE)) {
       statics.push(this.rememberStatic(this.createEnvironmentModule(module).setAlpha(alpha)));
     }
-    for (const door of doors.filter(door => !door.sharedTarget)) {
+    for (const door of doors.filter(door => !door.sharedTarget &&
+      !this.roomSecurityDoorKeys.has(`${room.id}:${door.position.x}:${door.position.y}`))) {
       const halves = this.createDoorHalves(door);
       this.doors.push({ door, roomId: room.id, halves, open: false, passable: false, locked: false });
       for (const half of halves) {
@@ -1482,6 +1490,11 @@ export class PhaserRenderer {
     this.corridorStatics.get(door.linkId)?.push(...statics);
   }
 
+  private securityDoorKnown(door: SecurityDoor): boolean {
+    return this.visitedCorridors.has(door.linkId) || (door.roomDoorRoomId !== undefined &&
+      (this.visited.has(door.roomDoorRoomId) || this.visited.has(door.roomDoorSourceId ?? -1)));
+  }
+
   private updateSecurityLight(security: NonNullable<DoorEntry["security"]>, revealed: boolean): void {
     if (!security.light) return;
     const profile = security.light;
@@ -1494,7 +1507,7 @@ export class PhaserRenderer {
   updateSecurityDoorDamage(id: string): void {
     const security = this.securityDoors.get(id)?.security;
     if (!security) return;
-    this.syncSecurityDoorHealthBar(security, this.visitedCorridors.has(security.model.linkId));
+    this.syncSecurityDoorHealthBar(security, this.securityDoorKnown(security.model));
     if (security.model.destroyed) this.updateSecurityDoor(id, false, false);
   }
 
@@ -1520,7 +1533,7 @@ export class PhaserRenderer {
     const entry = this.securityDoors.get(id);
     if (!entry?.security || !this.scene) return;
     const security = entry.security;
-    const known = this.visitedCorridors.has(security.model.linkId);
+    const known = this.securityDoorKnown(security.model);
     const nearby = known && security.model.hp > 0 && threatened;
     if (security.threatened !== nearby) {
       security.threatened = nearby;
@@ -1533,22 +1546,25 @@ export class PhaserRenderer {
       return;
     }
     const locked = security.threatened && (entry.locked || !occupied);
-    if (entry.locked === locked) return;
-    entry.locked = locked;
-    if (locked && entry.open) this.playOneShot("sfx-door-close");
-    this.transitionDoor(entry, known && !locked, true);
+    if (entry.locked !== locked) {
+      entry.locked = locked;
+      if (locked && entry.open) this.playOneShot("sfx-door-close");
+    }
+    this.transitionDoor(entry, known && !locked &&
+      (security.model.roomDoorRoomId === undefined || security.model.roomDoorOpened === true), true);
   }
 
   private updateDoors(animate: boolean): void {
     if (!this.layout || !this.scene) return;
     for (const entry of this.doors) {
       if (entry.security) {
-        const known = this.visitedCorridors.has(entry.security.model.linkId);
+        const known = this.securityDoorKnown(entry.security.model);
         for (const half of entry.halves) half.setAlpha(known ? 1 : 0);
         this.updateSecurityLight(entry.security, known);
         this.syncSecurityDoorHealthBar(entry.security, known);
         const destroyed = entry.security.model.hp <= 0;
-        this.transitionDoor(entry, destroyed || (known && !entry.locked), animate && known);
+        this.transitionDoor(entry, destroyed || (known && !entry.locked &&
+          (entry.security.model.roomDoorRoomId === undefined || entry.security.model.roomDoorOpened === true)), animate && known);
         continue;
       }
       const link = this.layout.links.find(link => {

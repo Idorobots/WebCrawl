@@ -19,6 +19,7 @@ type TestWindow = Window & {
     loot(): Array<Point & { id: string; kind: string; placement: string | null; powerup: PowerupKind | null }>;
     teleportPlayerTo(x: number, y: number): void;
     setPlayerInvulnerable(enabled: boolean): void;
+    defeatAllMonsters(): void;
     setMonsterAggroRadius(radius: number): void;
     equipWeapon(kind: WeaponKind, ammo: number): void;
     setWeaponAmmo(ammo: number): void;
@@ -126,6 +127,57 @@ test("opening one script doorway opens its connected siblings and plays one aler
     (window as unknown as Window & { __scriptAlerts: string[] }).__scriptAlerts.length)).toBe(1);
 });
 
+test("a regular room's security entrance starts green, opens on approach, and stays opened on revisit", async ({ page }) => {
+  test.setTimeout(90_000);
+  await openFixture(page);
+  const setup = await page.evaluate(segmentSize => {
+    const api = (window as unknown as TestWindow).__webcrawlTest;
+    api.setPlayerInvulnerable(true);
+    api.setMonsterAggroRadius(0);
+    api.defeatAllMonsters();
+    const layout = api.layout();
+    const door = api.securityDoors().find(item => item.roomDoorRoomId !== undefined &&
+      layout.links.some(link => link.id === item.linkId && !link.direct &&
+        Math.hypot(link.source.x - link.target.x, link.source.y - link.target.y) > 6 * segmentSize));
+    const link = layout.links.find(candidate => candidate.id === door?.linkId);
+    return door && link ? { id: door.id, source: link.source, start: link.points[0]!, end: door.position,
+      direction: link.direction, targetDirection: link.targetDirection ??
+        ({ N: "S", E: "W", S: "N", W: "E" } as const)[link.direction], side: door.side } : null;
+  }, WORLD_GEOMETRY.segmentSize);
+  expect(setup).not.toBeNull();
+  const { id, source, start, end, direction, targetDirection, side } = setup!;
+  await teleport(page, source);
+  const inward = { N: { x: 0, y: -1 }, S: { x: 0, y: 1 }, E: { x: 1, y: 0 }, W: { x: -1, y: 0 } }[direction];
+  await teleport(page, { x: start.x + inward.x * 61,
+    y: start.y + inward.y * 61 + (inward.x ? WORLD_GEOMETRY.verticalDoorPassableOffsetY : 0) });
+  const outward = { N: { x: 0, y: 1 }, S: { x: 0, y: -1 }, E: { x: -1, y: 0 }, W: { x: 1, y: 0 } }[targetDirection];
+  const approach = (distance: number) => ({ x: end.x + outward.x * distance,
+    y: end.y + outward.y * distance + (outward.x ? WORLD_GEOMETRY.verticalDoorPassableOffsetY : 0) });
+  await teleport(page, approach(2.5 * WORLD_GEOMETRY.segmentSize));
+  await expect.poll(() => page.evaluate(({ id, doorY, radius }) => {
+    const { __webcrawlTest: api, __webcrawlScene: scene } = window as unknown as TestWindow;
+    const door = api.securityDoors().find(item => item.id === id)!;
+    const light = scene.lights.lights.find(candidate => candidate.x === door.x &&
+      candidate.y === door.y + (door.side === "E" ? doorY : 0) && candidate.radius === radius);
+    return { opened: door.roomDoorOpened, color: light ? [light.color.r, light.color.g, light.color.b]
+      .map(value => Math.round(value * 255)) : null };
+  }, { id, doorY: WORLD_GEOMETRY.verticalDoorPassableOffsetY, radius: WORLD_GEOMETRY.doorOpeningWidth }))
+    .toEqual({ opened: false, color: [98, 255, 167] });
+  await teleport(page, approach(WORLD_GEOMETRY.segmentSize));
+  await expect.poll(() => page.evaluate(id =>
+    (window as unknown as TestWindow).__webcrawlTest.securityDoors()
+      .find(door => door.id === id)?.roomDoorOpened, id)).toBe(true);
+  const half = doorModuleStyles(side, WORLD_GEOMETRY.segmentSize)[0]!;
+  await expect.poll(() => page.evaluate(({ x, y }) =>
+    (window as unknown as TestWindow).__webcrawlScene.children.list.flatMap(object => {
+      const image = object as import("phaser").GameObjects.Image;
+      return image.x === x && image.y === y && image.texture?.key ? [image.texture.key] : [];
+    }), { x: end.x + half.offsetX, y: end.y + half.offsetY })).toContain(`asset:${half.asset}`);
+  await revisitFloor(page);
+  expect(await page.evaluate(id => (window as unknown as TestWindow).__webcrawlTest.securityDoors()
+    .find(door => door.id === id)?.roomDoorOpened, id)).toBe(true);
+});
+
 test("compound corridors reveal furnishings, rooms show debris, and security doors trap encounters", async ({ page }) => {
   test.setTimeout(90_000);
   const host = await openFixture(page);
@@ -158,7 +210,7 @@ test("compound corridors reveal furnishings, rooms show debris, and security doo
   expect(roomDebris).toBeDefined();
   await expect.poll(() => sceneryVisible(roomDebris!, SCENERY_DEFINITIONS.flatMap(definition => [...definition.visual.normal.frames]))).toBe(true);
   const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
-  const door = initial.doors.find(item => initial.monsters.some(monster =>
+  const door = initial.doors.find(item => item.roomDoorRoomId === undefined && initial.monsters.some(monster =>
     monster.spawnCorridorId === item.linkId && distance(monster, item.position) <= SECURITY_DOOR_RADIUS));
   expect(door, `Expected a populated security door; found ${initial.doors.length} doors`).toBeDefined();
   const link = initial.layout.links.find(link => link.id === door!.linkId)!;

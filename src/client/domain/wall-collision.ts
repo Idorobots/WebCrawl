@@ -81,7 +81,8 @@ function footprintsForModules(modules: readonly WallModulePlan[]): WallRect[] {
     .flatMap(module => wallPieceFootprints(wallPiece(module), module));
 }
 
-export function buildWallFootprints(layout: DungeonLayout, securityDoors: readonly DoorModulePlan[] = []): WallRect[] {
+export function buildWallFootprints(layout: DungeonLayout,
+  securityDoors: readonly (DoorModulePlan & { roomDoorRoomId?: number })[] = []): WallRect[] {
   const plan = buildCorridorRenderPlan(layout, s);
   const rectangles = footprintsForModules([...plan.walls, ...plan.corners]);
   for (const room of layout.nodes) {
@@ -90,7 +91,9 @@ export function buildWallFootprints(layout: DungeonLayout, securityDoors: readon
     rectangles.push(...doors.filter(door => !door.sharedTarget)
       .flatMap(door => wallPieceFootprints(doorPiece(door), door.position)));
   }
-  for (const door of securityDoors) rectangles.push(...wallPieceFootprints(doorPiece(door), door.position));
+  for (const door of securityDoors) if (door.roomDoorRoomId === undefined) {
+    rectangles.push(...wallPieceFootprints(doorPiece(door), door.position));
+  }
   return rectangles.filter(rect => rect.width > 0 && rect.height > 0);
 }
 

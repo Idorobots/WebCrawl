@@ -137,6 +137,42 @@ describe("solid door leaves", () => {
     expect(playOneShot.mock.calls).toEqual([["sfx-door-close"], ["sfx-door-open"], ["sfx-door-close"], ["sfx-door-open"]]);
   });
 
+  it("keeps an unexplored room's security entrance green and closed until approach, then seals on threat", () => {
+    vi.useFakeTimers();
+    const door = { side: "E", position: { x: 0, y: 0 } };
+    const model = { id: "room-door", linkId: "direct", roomDoorRoomId: 1, roomDoorSourceId: 0,
+      roomDoorOpened: false, hp: 18, maxHp: 18, destroyed: false };
+    const half = { setTexture: vi.fn(), setAlpha: vi.fn() };
+    const light = { setColor: vi.fn(), setVisible: vi.fn() };
+    const entry = { door, halves: [half], open: false, passable: false, locked: false,
+      security: { model, light: { light, enabled: false }, threatened: false } };
+    const playOneShot = vi.fn();
+    const renderer = Object.assign(Object.create(PhaserRenderer.prototype), {
+      layout: { nodes: [], links: [], hiddenCount: 0 },
+      scene: { time: { delayedCall: (delay: number, callback: () => void) => {
+        const timer = setTimeout(callback, delay);
+        return { remove: () => clearTimeout(timer) };
+      } } },
+      visited: new Set([0]), visitedCorridors: new Set<string>(),
+      doors: [entry], securityDoors: new Map([[model.id, entry]]), playOneShot,
+      lightOnScreen: () => true, onDoorCollisionChanged: vi.fn(),
+    }) as Pick<PhaserRenderer, "updateSecurityDoor"> & { updateDoors(animate: boolean): void };
+
+    renderer.updateDoors(false);
+    expect(entry.passable).toBe(false);
+    expect(light.setVisible).toHaveBeenCalledWith(true);
+    expect(light.setColor).not.toHaveBeenCalled(); // Clear/green until the first threat.
+    model.roomDoorOpened = true;
+    renderer.updateSecurityDoor(model.id, false, false);
+    vi.advanceTimersByTime(300);
+    expect(entry.passable).toBe(true);
+    renderer.updateSecurityDoor(model.id, true, false);
+    expect(light.setColor).toHaveBeenCalledWith(0xff972c);
+    vi.advanceTimersByTime(300);
+    expect(entry.passable).toBe(false);
+    expect(playOneShot.mock.calls).toEqual([["sfx-door-open"], ["sfx-door-close"]]);
+  });
+
   it("keeps collision throughout both interim frames and releases it only on the open frame", () => {
     vi.useFakeTimers();
     const door: DoorModulePlan = { side: "E", position: { x: 0, y: 0 } };

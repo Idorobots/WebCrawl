@@ -252,6 +252,7 @@ export interface Decoration extends Point, RelativeObjectGeometry {
 export interface ObstacleState {
   hp: number;
   destroyed: boolean;
+  roomDoorOpened?: boolean;
   contentUnlocked?: boolean;
   contentEnabled?: boolean;
   spawnedCount?: number;

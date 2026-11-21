@@ -1,6 +1,7 @@
 import { ASSETS } from "../config";
 import type { Decoration, DungeonLayout, LayoutLink, ObstacleState, Point } from "../types";
 import { corridorJunctions } from "./corridor-junctions";
+import { stableHash } from "./hash";
 import { WORLD_GEOMETRY } from "./world-specs";
 
 const segment = WORLD_GEOMETRY.segmentSize;
@@ -8,6 +9,8 @@ export const CORRIDOR_MONSTER_MIN_LENGTH = 6 * segment;
 export const SECURITY_DOOR_MIN_LENGTH = 6 * segment;
 export const SECURITY_DOOR_RADIUS = 4 * segment;
 export const SECURITY_DOOR_MAX_HP = 18;
+export const ROOM_SECURITY_DOOR_APPROACH_RADIUS = 2 * segment;
+export const ROOM_SECURITY_DOOR_ARM_DELAY_MS = 2400;
 export const CORRIDOR_ENCOUNTER_CLEARANCE = 1.25 * segment;
 const EXTRA_SECURITY_DOOR_LENGTH = 8 * segment;
 const SECURITY_DOOR_SPACING = 4 * segment;
@@ -18,10 +21,28 @@ export interface SecurityDoor extends Decoration {
   linkId: string;
   position: Point;
   side: "E" | "S";
+  /** An entrance replacing the regular door of this room, rather than a corridor checkpoint. */
+  roomDoorRoomId?: number;
+  roomDoorSourceId?: number;
+  roomDoorOpened?: boolean;
+  /** Runtime deadline after the first approach; restored doors are already armed. */
+  armedAt?: number;
 }
 
 export function isSecurityDoor(item: Decoration): item is SecurityDoor {
   return item.kind === "security-door";
+}
+
+export function approachRoomSecurityDoor(door: SecurityDoor, player: Point, now: number): boolean {
+  if (door.roomDoorRoomId === undefined || door.roomDoorOpened || door.destroyed ||
+      Math.hypot(player.x - door.x, player.y - door.y) > ROOM_SECURITY_DOOR_APPROACH_RADIUS) return false;
+  door.roomDoorOpened = true;
+  door.armedAt = now + ROOM_SECURITY_DOOR_ARM_DELAY_MS;
+  return true;
+}
+
+export function securityDoorCanSeal(door: SecurityDoor, now: number): boolean {
+  return door.roomDoorRoomId === undefined || (door.roomDoorOpened === true && now >= (door.armedAt ?? 0));
 }
 
 export function corridorRuns(link: LayoutLink): { start: Point; end: Point; length: number }[] {
@@ -70,7 +91,7 @@ export function corridorEncounterPositionIsClear(point: Point, keepOut: readonly
 
 export function buildSecurityDoors(layout: DungeonLayout, saved: ReadonlyMap<string, ObstacleState>): SecurityDoor[] {
   const keepOut = corridorKeepOutPoints(layout);
-  return corridorEncounterLinks(layout).flatMap(link => {
+  const corridorDoors = corridorEncounterLinks(layout).flatMap(link => {
     const length = corridorLength(link);
     if (length < SECURITY_DOOR_MIN_LENGTH) return [];
     const count = Math.min(MAX_SECURITY_DOORS_PER_CORRIDOR,
@@ -131,4 +152,31 @@ export function buildSecurityDoors(layout: DungeonLayout, saved: ReadonlyMap<str
       };
     });
   });
+  const roomDoors = layout.links.flatMap((link): SecurityDoor[] => {
+    const room = link.target;
+    if (room.isRoot || room.isHidden || room.isBossArena || room.tag === "script" ||
+        stableHash(`${room.lootSeed}|${link.id}|room-security-door`) % 4 !== 0) return [];
+    const position = link.points[link.points.length - 1]!;
+    const direction = link.targetDirection ?? ({ N: "S", E: "W", S: "N", W: "E" } as const)[link.direction];
+    const vertical = direction === "E" || direction === "W";
+    const id = `${link.id}::room-security-door`;
+    const state = saved.get(id);
+    const hp = state?.destroyed ? 0 : state?.hp ?? SECURITY_DOOR_MAX_HP;
+    const thickness = WORLD_GEOMETRY.wallThickness / segment / 2;
+    return [{
+      id, kind: "security-door", definitionId: "security-door", roomId: room.id,
+      roomDoorRoomId: room.id, roomDoorOpened: state?.roomDoorOpened ?? false,
+      roomDoorSourceId: link.direct ? link.source.id : undefined,
+      armedAt: state?.roomDoorOpened ? 0 : undefined,
+      linkId: link.id, corridorId: link.id, position, ...position, side: vertical ? "E" : "S",
+      hp, maxHp: SECURITY_DOOR_MAX_HP, destroyed: hp <= 0, destructible: true, dropKind: null,
+      obstacle: false, size: segment, visualOffset: { x: 0, y: 0 },
+      hitboxOffset: { x: vertical ? -thickness : 0, y: -0.25 - (vertical ? 0 : thickness) },
+      hitboxRadii: vertical ? { x: thickness, y: 1 } : { x: 1, y: thickness },
+      footprintRadii: vertical ? { x: thickness, y: 1 } : { x: 1, y: thickness },
+      visual: { normal: { frames: [vertical ? ASSETS.doorVerticalTop : ASSETS.doorHorizontalLeft],
+        frameDurationMs: 0, sizeScale: 1, origin: { x: 0.5, y: 0.5 } } },
+    }];
+  });
+  return [...corridorDoors, ...roomDoors];
 }
