@@ -10,7 +10,6 @@ import {
 } from "./audio/sfx";
 import {
   BOSS_FIGHT_DOOR_ENTRY_DISTANCE,
-  BOSS_FIGHT_ACTIVATION_DELAY_MS,
   LOOT_ASSETS,
   MAX_NODES,
   MOBILE_LAYOUT_QUERY,
@@ -35,6 +34,7 @@ import {
   kimiSpiralCooldown,
   type BossStage,
 } from "./domain/boss-attacks";
+import { arenaCleared } from "./domain/arena-encounter";
 import { artDebugLevel, type AuthoredRooms } from "./domain/authored-rooms";
 import { worldPoint } from "./domain/object-geometry";
 import {
@@ -1800,34 +1800,48 @@ function activateArenaEnemies(room: GraphNode): void {
   activateMonsters(monster => !monster.spawnCorridorId && monster.spawnRoomId === room.id);
 }
 
-/** The arena is armed: the doors seal now, the enemies wake a beat later. */
+/** The arena is armed: the doors seal now, the enemies wake when the alert ends. */
 let bossFightArmedRoomId: number | null = null;
-let bossFightActivateAt = 0;
 
 /**
  * Boss-fight lifecycle per arena: seal the doors and wake the enemies
  * once the player has walked past the doorway into the arena, and re-seal the
- * doors of a fight restored mid-run. Dead bosses leave the doors open.
+ * doors of a fight restored mid-run until every enemy in the arena is gone.
  */
-function updateBossFightForRoom(room: GraphNode, timestamp: number): void {
+function updateBossFightForRoom(room: GraphNode): void {
   const boss = bossForArenaRoom(room.id);
-  if (!boss || boss.dead) {
-    if (bossFightArmedRoomId === room.id) bossFightArmedRoomId = null;
+  if (!boss) return;
+  if (boss.dead) {
+    renderer.setBossArenaLight(room.id, true);
+    const cleared = arenaCleared(room.id, currentMonsters);
+    renderer.setArenaDoorsLocked(room.id, !cleared);
+    if (cleared) renderer.stopBossMusic(room.id);
+    else renderer.startBossMusic(room.id);
     return;
   }
   if (boss.active) {
     // A fight restored from a snapshot must re-seal its doors.
     renderer.setArenaDoorsLocked(room.id, true);
+    renderer.startBossMusic(room.id);
     return;
   }
   if (!playerInsideArenaPastDoors(room)) return;
   if (bossFightArmedRoomId !== room.id) {
     bossFightArmedRoomId = room.id;
-    bossFightActivateAt = timestamp + BOSS_FIGHT_ACTIVATION_DELAY_MS;
     renderer.setArenaDoorsLocked(room.id, true);
+    const stateId = currentStateId;
+    renderer.startBossAlert(room.id, () => {
+      if (!playerAlive || currentStateId !== stateId || bossFightArmedRoomId !== room.id || boss.dead) return;
+      bossFightArmedRoomId = null;
+      for (const monster of currentMonsters) {
+        if (monster.dead || monster.active || monster.spawnCorridorId || monster.spawnRoomId !== room.id) continue;
+        renderer.spawnExplosion(monster.visual.effects?.destroy, monster.x, monster.y, monster.size);
+      }
+      activateArenaEnemies(room);
+      renderer.startBossMusic(room.id);
+    });
     return;
   }
-  if (timestamp >= bossFightActivateAt) activateArenaEnemies(room);
 }
 
 function updateRoomAmbush(room: GraphNode): void {
@@ -1857,6 +1871,7 @@ function updateMonsterSpawners(timestamp: number): void {
     ) continue;
     // Arena spawners sleep with the rest of the arena until the fight begins.
     if (bossFightPendingForRoom(spawner.roomId)) continue;
+    if (currentRoomsById.get(spawner.roomId)?.isBossArena && bossForArenaRoom(spawner.roomId)?.dead) continue;
 
     // Charge-up sequence already running: spawn once the timeout elapses.
     if (spawner.pendingSpawnAt !== undefined) {
@@ -2036,6 +2051,7 @@ function applyPlayerDamage(amount: number, bullet?: Bullet): void {
 
   if (playerState.hp <= 0) {
     playerAlive = false;
+    renderer.stopBossEncounter();
     cancelPortalIntro();
     renderer.setPortalStartupPreview(false);
     cancelPortalActivationSound();
@@ -2121,14 +2137,18 @@ function damageMonster(
 
     if (isBoss(monster)) {
       runStats.bossKills = (runStats.bossKills ?? 0) + 1;
-      // The fight is over: let the player walk back out of the arena.
-      renderer.setArenaDoorsLocked(monster.spawnRoomId, false);
     } else if (monster.speed === 0) {
       runStats.sentryKills = (runStats.sentryKills ?? 0) + 1;
     } else if (monster.fast) {
       runStats.fastKills += 1;
     } else {
       runStats.slowKills += 1;
+    }
+    const arenaId = currentRoomsById.get(monster.spawnRoomId)?.isBossArena ? monster.spawnRoomId :
+      currentRoomsById.get(monster.roomId)?.isBossArena ? monster.roomId : null;
+    if (arenaId !== null && bossForArenaRoom(arenaId)?.dead && arenaCleared(arenaId, currentMonsters)) {
+      renderer.setArenaDoorsLocked(arenaId, false);
+      renderer.stopBossMusic(arenaId);
     }
     updateFloorPortals();
 
@@ -3249,7 +3269,7 @@ function runGameTick(timestamp: number): void {
   updateBullets(dt);
   updateMonsterSpawners(timestamp);
   const room = currentRoomId !== null ? currentRoomsById.get(currentRoomId) : undefined;
-  if (room?.isBossArena === true) updateBossFightForRoom(room, timestamp);
+  if (room?.isBossArena === true) updateBossFightForRoom(room);
   else if (room) updateRoomAmbush(room);
   for (const monster of currentMonsters) monsterFootprintIndex.update(monster);
   updateContentPoints(timestamp);
@@ -4203,7 +4223,8 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
     renderer.spawnEffect(PLAYER_SPEC.visual.effects?.healing, player.x, player.y, PLAYER_SPEC.spriteSize, { followPlayer: true });
   },
   primeSpawnerSpawn(): Pick<Monster, "id" | "x" | "y"> | null {
-    const spawner = currentSpawners.find(item => !item.destroyed && visitedRooms.has(item.roomId));
+    const spawner = currentSpawners.find(item => !item.destroyed && item.roomId === currentRoomId) ??
+      currentSpawners.find(item => !item.destroyed && visitedRooms.has(item.roomId));
     if (!spawner) return null;
     const id = `${spawner.id}::reinforcement-${spawner.spawnedCount ?? 0}`;
     const now = performance.now();
@@ -4653,6 +4674,7 @@ function renderGraph(
 ): void {
   cancelPortalIntro();
   cancelPortalActivationSound();
+  bossFightArmedRoomId = null;
   currentStateId = stateId ?? stateIdForPage(pageUrl);
   renderer.clear();
   bossHud.hidden = true;
@@ -4773,7 +4795,7 @@ function renderGraph(
   // fight when the player spawns inside an arena (returning mid-fight through
   // the up portal). Walking in is handled by the game loop.
   for (const room of layout.nodes) {
-    if (room.isBossArena === true) updateBossFightForRoom(room, performance.now());
+    if (room.isBossArena === true) updateBossFightForRoom(room);
   }
   updateContentPoints(performance.now());
   updatePlayerFacingAsset();

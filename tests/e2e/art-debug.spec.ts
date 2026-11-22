@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { artDebugLevel } from "../../src/client/domain/authored-rooms";
-import { PLAYER_ENERGY_MAX } from "../../src/client/domain/world-specs";
+import { PLAYER_ENERGY_MAX, REGULAR_MONSTER_DEFINITIONS, WORLD_GEOMETRY } from "../../src/client/domain/world-specs";
 import { LIGHT_DETAIL_STORAGE_KEY, type LightDetail } from "../../src/client/render/light-detail";
 
 test.describe.configure({ timeout: 90_000 });
@@ -38,6 +38,15 @@ test("boots directly into the playable, authored art floor without fetching a pa
       .__webcrawlTest?.teleportPlayerTo(x, y);
   }, { x: enemyRoom.x, y: enemyRoom.y + 150 });
   await expect(host).toHaveAttribute("data-active-monsters", "1");
+  const heavy = REGULAR_MONSTER_DEFINITIONS["melee-heavy"];
+  const expectedSpriteOffset = { x: heavy.visualOffset.x * heavy.size, y: heavy.visualOffset.y * heavy.size };
+  await expect.poll(() => page.evaluate(roomId => {
+    const scene = (window as unknown as Window & { __webcrawlScene: import("phaser").Scene }).__webcrawlScene;
+    const container = scene.children.list.find(object => object.getData("monsterId") === `${roomId}::authored-monster-0`) as
+      import("phaser").GameObjects.Container | undefined;
+    const sprite = container?.getByName("sprite") as import("phaser").GameObjects.Sprite | undefined;
+    return sprite ? { x: sprite.x, y: sprite.y } : null;
+  }, enemyRoom.id)).toEqual(expectedSpriteOffset);
 
   await page.evaluate(() => {
     (window as Window & { __webcrawlTest?: { setPlayerInvulnerable: (enabled: boolean) => void } })
@@ -60,7 +69,7 @@ test("boots directly into the playable, authored art floor without fetching a pa
     (window as Window & { __webcrawlTest?: { teleportPlayerTo: (x: number, y: number) => void } })
       .__webcrawlTest?.teleportPlayerTo(x, y);
   }, { x: bossRoom.x, y: bossRoom.y + 180 });
-  await expect(host).toHaveAttribute("data-active-bosses", "1");
+  await expect(host).toHaveAttribute("data-active-bosses", "1", { timeout: 30_000 });
   await expect(page.locator("#bossHud")).toBeVisible();
 });
 
@@ -91,21 +100,75 @@ test("shows a dormant grayscale boss before the arena doors lock and wakes it af
     return {
       active: boss?.active, hp: boss?.hp, visible: container?.visible ?? false,
       grayscale: Boolean(sprite?.getData("stunGrayscale")), paused: sprite?.anims.isPaused,
+      offset: sprite ? { x: sprite.x, y: sprite.y } : null,
     };
   }, arena.id);
   await expect.poll(bossAppearance).toMatchObject({ active: false, visible: true, grayscale: true, paused: true });
-  const dormantHp = (await bossAppearance()).hp;
+  const dormant = await bossAppearance();
+  const dormantHp = dormant.hp;
+  const restingOffset = dormant.offset!;
   await expect(host).toHaveAttribute("data-active-bosses", "0");
+  await expect(host).toHaveAttribute("data-boss-room-light-color", "ffffff");
+  const doorLight = await page.evaluate(({ x, y, radius, verticalOffset }) => {
+    const scene = (window as unknown as Window & { __webcrawlScene: import("phaser").Scene }).__webcrawlScene;
+    const light = scene.lights.lights.find(item => item.x === x && item.y === y + verticalOffset && item.radius === radius);
+    return light ? [light.color.r, light.color.g, light.color.b].map(channel => Math.round(channel * 255)) : null;
+  }, { x: door.x, y: door.y, radius: WORLD_GEOMETRY.doorOpeningWidth,
+    verticalOffset: WORLD_GEOMETRY.verticalDoorPassableOffsetY });
+  expect(doorLight).toEqual([255, 61, 66]);
+
+  await page.evaluate(() => {
+    const scene = (window as unknown as Window & { __webcrawlScene: import("phaser").Scene }).__webcrawlScene;
+    const captured = { sounds: [] as string[], explosions: 0 };
+    (window as unknown as Window & { __bossIntro: typeof captured }).__bossIntro = captured;
+    const addSound = scene.sound.add.bind(scene.sound);
+    scene.sound.add = ((key, config) => {
+      captured.sounds.push(key);
+      return addSound(key, config);
+    }) as typeof scene.sound.add;
+    const addSprite = scene.add.sprite.bind(scene.add);
+    scene.add.sprite = ((x, y, texture, frame) => {
+      if (typeof texture === "string" && texture.includes("/effects/explosion/")) captured.explosions += 1;
+      return addSprite(x, y, texture, frame);
+    }) as typeof scene.add.sprite;
+  });
 
   await page.evaluate(({ x, y }) => {
     (window as unknown as Window & { __webcrawlTest: { teleportPlayerTo: (x: number, y: number) => void } })
       .__webcrawlTest.teleportPlayerTo(x, y);
   }, { x: door.x + 101, y: door.y });
-  await expect.poll(bossAppearance).toMatchObject({ active: true, visible: true, grayscale: false, hp: dormantHp });
+  await expect(host).toHaveAttribute("data-boss-room-light-color", "ff3d42");
+  await expect.poll(bossAppearance).toMatchObject({ active: false, hp: dormantHp });
+  const intro = () => page.evaluate(() =>
+    (window as unknown as Window & { __bossIntro: { sounds: string[]; explosions: number } }).__bossIntro);
+  await expect.poll(async () => (await intro()).sounds).toContain("sfx-boss-alert");
+  expect((await intro()).sounds.some(key => key.startsWith("sounds/boss/"))).toBe(false);
+  await expect.poll(async () => {
+    const state = await page.evaluate(({ roomId, restingOffset }) => {
+      const scene = (window as unknown as Window & { __webcrawlScene: import("phaser").Scene }).__webcrawlScene;
+      const boss = (window as unknown as Window & { __webcrawlTest: { monsters: () => Array<{ id: string; roomId: number; bossKind?: string }> } })
+        .__webcrawlTest.monsters().find(monster => monster.roomId === roomId && monster.bossKind);
+      const container = scene.children.list.find(object => object.getData("monsterId") === boss?.id) as
+        import("phaser").GameObjects.Container | undefined;
+      const sprite = container?.getByName("sprite") as import("phaser").GameObjects.Sprite | undefined;
+      return { active: (window as unknown as Window & { __webcrawlTest: { monsters: () => Array<{ id: string; active: boolean }> } })
+        .__webcrawlTest.monsters().find(monster => monster.id === boss?.id)?.active,
+      displacement: Math.hypot((sprite?.x ?? restingOffset.x) - restingOffset.x,
+        (sprite?.y ?? restingOffset.y) - restingOffset.y) };
+    }, { roomId: arena.id, restingOffset });
+    return !state.active && state.displacement > 0.1;
+  }).toBe(true);
+  await expect.poll(bossAppearance, { timeout: 30_000 })
+    .toMatchObject({ active: true, visible: true, grayscale: false, hp: dormantHp });
+  await expect.poll(bossAppearance).toMatchObject({ offset: restingOffset });
   await expect(host).toHaveAttribute("data-active-bosses", "1");
+  expect((await intro()).explosions).toBeGreaterThan(0);
+  await expect.poll(async () => (await intro()).sounds.some(key => key.startsWith("sounds/boss/boss")),
+    { timeout: 30_000 }).toBe(true);
 });
 
 test("opens, renders and activates every art-debug boss arena independently", async ({ page }) => {
+  test.setTimeout(180_000);
   await page.goto("/?art-debug");
   const host = page.locator("#gameCanvas");
   await expect(host).toHaveAttribute("data-rooms", String(layout.nodes.length), { timeout: 60_000 });
@@ -114,7 +177,7 @@ test("opens, renders and activates every art-debug boss arena independently", as
       .__webcrawlTest?.setPlayerInvulnerable(true);
   });
 
-  for (const arena of layout.nodes.filter(room => room.isBossArena)) {
+  for (const [index, arena] of layout.nodes.filter(room => room.isBossArena).entries()) {
     const door = layout.links.find(link => link.target.id === arena.id)!.points.at(-1)!;
     const bossState = () => page.evaluate(roomId => {
       const api = (window as unknown as Window & { __webcrawlTest: {
@@ -140,8 +203,20 @@ test("opens, renders and activates every art-debug boss arena independently", as
       (window as unknown as Window & { __webcrawlTest: { teleportPlayerTo: (x: number, y: number) => void } })
         .__webcrawlTest.teleportPlayerTo(x, y);
     }, { x: door.x + 101, y: door.y });
-    await expect.poll(bossState).toMatchObject({ active: true, visible: true, grayscale: false });
+    await expect.poll(bossState, { timeout: 30_000 }).toMatchObject({ active: true, visible: true, grayscale: false });
     await expect.poll(async () => Number(await host.getAttribute("data-arena-doors-locked"))).toBeGreaterThan(0);
+
+    if (index === 0) {
+      const reinforcement = await page.evaluate(() => {
+        const api = (window as unknown as Window & { __webcrawlTest: {
+          primeSpawnerSpawn: () => { id: string } | null;
+          monsters: () => Array<{ id: string; roomId: number }>;
+        } }).__webcrawlTest;
+        const spawned = api.primeSpawnerSpawn();
+        return spawned ? api.monsters().find(monster => monster.id === spawned.id)?.roomId : null;
+      });
+      expect(reinforcement).toBe(arena.id);
+    }
 
     const id = (await bossState()).id!;
     await page.evaluate(bossId => {
@@ -149,7 +224,32 @@ test("opens, renders and activates every art-debug boss arena independently", as
         .__webcrawlTest.hitMonster(bossId, 1_000_000);
     }, id);
     await expect.poll(bossState).toMatchObject({ dead: true });
+    const livingMinions = await page.evaluate(roomId =>
+      (window as unknown as Window & { __webcrawlTest: {
+        monsters: () => Array<{ id: string; roomId: number; dead: boolean }>;
+      } }).__webcrawlTest.monsters().filter(monster => monster.roomId === roomId && !monster.dead)
+        .map(monster => monster.id), arena.id);
+    if (index === 0) expect(livingMinions.length).toBeGreaterThan(0);
+    if (livingMinions.length) await expect.poll(async () => Number(await host.getAttribute("data-arena-doors-locked")))
+      .toBeGreaterThan(0);
+    await page.evaluate(ids => {
+      const api = (window as unknown as Window & { __webcrawlTest: {
+        hitMonster: (id: string, damage: number) => void;
+      } }).__webcrawlTest;
+      ids.forEach(minionId => api.hitMonster(minionId, 1_000_000));
+    }, livingMinions);
     await expect(host).toHaveAttribute("data-arena-doors-locked", "0");
+    if (index === 0) {
+      const afterVictory = await page.evaluate(roomId => {
+        const api = (window as unknown as Window & { __webcrawlTest: {
+          primeSpawnerSpawn: () => { id: string } | null;
+          monsters: () => Array<{ roomId: number; dead: boolean }>;
+        } }).__webcrawlTest;
+        api.primeSpawnerSpawn();
+        return api.monsters().filter(monster => monster.roomId === roomId && !monster.dead).length;
+      }, arena.id);
+      expect(afterVictory).toBe(0);
+    }
   }
 });
 

@@ -183,6 +183,12 @@ const SHOW_DEBUG_GEOMETRY = import.meta.env.VITE_DEBUG_HITBOXES === "true";
 
 const STATION_AMBIENT_VOLUME = 0.6;
 const STATION_AMBIENT_FADE_MS = 750;
+const BOSS_AMBIENT_VOLUME = 0.14;
+const BOSS_MUSIC_VOLUME = 0.28;
+const BOSS_MUSIC_FADE_MS = 1200;
+const BOSS_TRACKS = Array.from({ length: 9 }, (_, index) => `sounds/boss/boss${index + 1}.mp3`);
+const BOSS_ARENA_CLEAR_COLOR = 0xffffff;
+const BOSS_ARENA_FIGHT_COLOR = 0xff3d42;
 
 // Spawner sequence: discharge flash and brief ready flash after the monster
 // appears, each lasting this long, before settling back onto the dormant frame.
@@ -198,6 +204,7 @@ const ONE_SHOT_SOUNDS: Readonly<Record<string, string>> = {
   "sfx-portal-activation": "sounds/alerts/access_granted.mp3",
   "sfx-portal-shutdown": "sounds/alerts/system_infiltrated.mp3",
   "sfx-script-alert": "sounds/alerts/script_alert.mp3",
+  "sfx-boss-alert": "sounds/alerts/boss_alert.mp3",
   "sfx-spawner-spawn": "sounds/scenery/spawner/spawn.mp3",
   "sfx-door-open": "sounds/scenery/doors/door_open.mp3",
   "sfx-door-close": "sounds/scenery/doors/door_close.mp3",
@@ -393,6 +400,7 @@ export class PhaserRenderer {
   private renderDpr = 1;
   private layout: DungeonLayout | null = null;
   private bossArenaRoomIds = new Set<number>();
+  private startedArenaRoomIds = new Set<number>();
   private visited = new Set<number>();
   private visitedCorridors = new Set<string>();
   private lockedArenaRoomIds = new Set<number>();
@@ -486,6 +494,18 @@ export class PhaserRenderer {
   private stationAmbient: Phaser.Sound.BaseSound | null = null;
   private stationAmbientKey: string = STATION_AMBIENT_TRACKS[0];
   private stationAmbientEnabled = false;
+  private bossAlert: { roomId: number; sound: Phaser.Sound.BaseSound; startedAt: number;
+    durationMs: number; fallback: Phaser.Time.TimerEvent } | null = null;
+  private shakingArenaSprites = new WeakSet<Phaser.GameObjects.Sprite>();
+  private bossMusicRoomId: number | null = null;
+  private bossMusic: Phaser.Sound.BaseSound | null = null;
+  private bossMusicFadeTimer: Phaser.Time.TimerEvent | null = null;
+  private bossMusicEpoch = 0;
+  private bossTrackQueue: string[] = [];
+  private bossLastTrack: string | null = null;
+  private bossPendingTrack: string | null = null;
+  private failedBossTracks = new Set<string>();
+  private bossTrackLoads = new Map<string, Array<() => void>>();
   private signageFont = "Prefix";
 
   constructor(private readonly host: HTMLElement, private readonly lightDetail: LightDetail) {
@@ -676,11 +696,13 @@ export class PhaserRenderer {
   }
 
   clear(): void {
+    this.stopBossEncounter();
     this.portalStartupPreview = false;
     delete this.host.dataset.portalIntro;
     this.layout = null;
     this.securityDoorModels = [];
     this.bossArenaRoomIds.clear();
+    this.startedArenaRoomIds.clear();
     this.lockedArenaRoomIds.clear();
     this.cameraRoom = null;
     this.cameraRoomId = null;
@@ -800,7 +822,7 @@ export class PhaserRenderer {
     if (!sound.isPlaying && !sound.isPaused) sound.play();
     scene.tweens.add({
       targets: sound,
-      volume: STATION_AMBIENT_VOLUME,
+      volume: this.bossMusicRoomId === null ? STATION_AMBIENT_VOLUME : BOSS_AMBIENT_VOLUME,
       duration: STATION_AMBIENT_FADE_MS,
       ease: "Linear",
     });
@@ -819,6 +841,150 @@ export class PhaserRenderer {
       ease: "Linear",
       onComplete: () => sound.stop(),
     });
+  }
+
+  private setStationAmbientVolume(volume: number): void {
+    if (!this.stationAmbient || !this.scene || !this.stationAmbientEnabled) return;
+    this.scene.tweens.killTweensOf(this.stationAmbient);
+    this.scene.tweens.add({ targets: this.stationAmbient, volume, duration: STATION_AMBIENT_FADE_MS });
+  }
+
+  private nextBossTrack(): string {
+    if (!this.bossTrackQueue.length) {
+      this.bossTrackQueue = [...BOSS_TRACKS];
+      for (let index = this.bossTrackQueue.length - 1; index > 0; index -= 1) {
+        const other = Math.floor(Math.random() * (index + 1));
+        [this.bossTrackQueue[index], this.bossTrackQueue[other]] =
+          [this.bossTrackQueue[other]!, this.bossTrackQueue[index]!];
+      }
+      if (this.bossTrackQueue.at(-1) === this.bossLastTrack) {
+        [this.bossTrackQueue[0], this.bossTrackQueue[this.bossTrackQueue.length - 1]] =
+          [this.bossTrackQueue.at(-1)!, this.bossTrackQueue[0]!];
+      }
+    }
+    const track = this.bossTrackQueue.pop()!;
+    this.bossLastTrack = track;
+    return track;
+  }
+
+  private loadBossTrack(track: string, ready: () => void): void {
+    const scene = this.scene;
+    if (!scene) return;
+    if (scene.cache.audio.exists(track)) { ready(); return; }
+    const waiting = this.bossTrackLoads.get(track);
+    if (waiting) { waiting.push(ready); return; }
+    this.bossTrackLoads.set(track, [ready]);
+    const complete = (): void => {
+      const callbacks = this.bossTrackLoads.get(track) ?? [];
+      this.bossTrackLoads.delete(track);
+      callbacks.forEach(callback => callback());
+    };
+    scene.load.once(`filecomplete-audio-${track}`, complete);
+    scene.load.once(Phaser.Loader.Events.COMPLETE, () => {
+      scene.load.off(`filecomplete-audio-${track}`, complete);
+      if (this.bossTrackLoads.has(track)) complete();
+    });
+    scene.load.audio(track, track);
+    scene.load.start();
+  }
+
+  startBossAlert(roomId: number, onComplete: () => void): void {
+    const scene = this.scene;
+    if (!scene || this.bossAlert?.roomId === roomId) return;
+    this.stopBossAlert();
+    this.setStationAmbientVolume(BOSS_AMBIENT_VOLUME);
+    // Begin fetching the first song during the warning, not during initial boot.
+    const track = this.bossPendingTrack ??= this.nextBossTrack();
+    this.loadBossTrack(track, () => undefined);
+    if (!scene.cache.audio.exists("sfx-boss-alert")) { onComplete(); return; }
+    const sound = scene.sound.add("sfx-boss-alert", { volume: ONE_SHOT_SFX_VOLUME });
+    const durationMs = Math.max(200, sound.duration * 1000 || 200);
+    const finish = (): void => {
+      if (this.bossAlert?.sound !== sound) return;
+      this.bossAlert.fallback.remove();
+      this.bossAlert = null;
+      sound.destroy();
+      onComplete();
+    };
+    const fallback = scene.time.delayedCall(durationMs + 150, finish);
+    this.bossAlert = { roomId, sound, startedAt: performance.now(), durationMs, fallback };
+    sound.once(Phaser.Sound.Events.COMPLETE, finish);
+    sound.play();
+  }
+
+  private stopBossAlert(): void {
+    if (!this.bossAlert) return;
+    const sound = this.bossAlert.sound;
+    this.bossAlert.fallback.remove();
+    this.bossAlert = null;
+    sound.destroy();
+  }
+
+  startBossMusic(roomId: number): void {
+    if (!this.scene || this.bossMusicRoomId === roomId) return;
+    this.stopBossMusic();
+    this.bossMusicRoomId = roomId;
+    this.setStationAmbientVolume(BOSS_AMBIENT_VOLUME);
+    this.playNextBossTrack(this.bossMusicEpoch);
+  }
+
+  private playNextBossTrack(epoch: number): void {
+    const scene = this.scene;
+    if (!scene || epoch !== this.bossMusicEpoch || this.bossMusicRoomId === null) return;
+    const track = this.bossPendingTrack ?? this.nextBossTrack();
+    this.bossPendingTrack = null;
+    this.loadBossTrack(track, () => {
+      if (epoch !== this.bossMusicEpoch || this.bossMusicRoomId === null) return;
+      if (!scene.cache.audio.exists(track)) {
+        this.failedBossTracks.add(track);
+        if (this.failedBossTracks.size === BOSS_TRACKS.length) this.stopBossMusic();
+        else this.playNextBossTrack(epoch);
+        return;
+      }
+      const sound = scene.sound.add(track, { volume: 0 });
+      this.bossMusic = sound;
+      sound.once(Phaser.Sound.Events.COMPLETE, () => {
+        if (this.bossMusic !== sound) return;
+        this.bossMusic = null;
+        this.bossMusicFadeTimer?.remove();
+        this.bossMusicFadeTimer = null;
+        sound.destroy();
+        this.playNextBossTrack(epoch);
+      });
+      sound.play();
+      scene.tweens.add({ targets: sound, volume: BOSS_MUSIC_VOLUME, duration: BOSS_MUSIC_FADE_MS });
+      this.bossPendingTrack = this.nextBossTrack();
+      this.loadBossTrack(this.bossPendingTrack, () => undefined);
+      const fadeAt = Math.max(BOSS_MUSIC_FADE_MS, sound.duration * 1000 - BOSS_MUSIC_FADE_MS);
+      this.bossMusicFadeTimer = scene.time.delayedCall(fadeAt, () => {
+        if (this.bossMusic === sound) scene.tweens.add({ targets: sound, volume: 0, duration: BOSS_MUSIC_FADE_MS });
+      });
+    });
+  }
+
+  stopBossMusic(roomId?: number): void {
+    if (roomId !== undefined && this.bossMusicRoomId !== roomId) return;
+    if (this.bossMusicRoomId === null) return;
+    this.bossMusicRoomId = null;
+    this.bossMusicEpoch += 1;
+    this.bossPendingTrack = null;
+    this.bossMusicFadeTimer?.remove();
+    this.bossMusicFadeTimer = null;
+    const sound = this.bossMusic;
+    this.bossMusic = null;
+    if (sound && this.scene) {
+      this.scene.tweens.killTweensOf(sound);
+      this.scene.tweens.add({ targets: sound, volume: 0, duration: BOSS_MUSIC_FADE_MS,
+        onComplete: () => sound.destroy() });
+    }
+    this.setStationAmbientVolume(STATION_AMBIENT_VOLUME);
+  }
+
+  stopBossEncounter(): void {
+    const alertOnly = this.bossAlert !== null && this.bossMusicRoomId === null;
+    this.stopBossAlert();
+    this.stopBossMusic();
+    if (alertOnly) this.setStationAmbientVolume(STATION_AMBIENT_VOLUME);
   }
 
   playPickupSound(kind: "generic" | "ram" | "weapon" | "powerup"): void {
@@ -1031,6 +1197,7 @@ export class PhaserRenderer {
     this.visitedCorridors = new Set(corridors);
     this.layout = layout;
     this.bossArenaRoomIds = new Set(layout.nodes.filter(room => room.isBossArena).map(room => room.id));
+    this.startedArenaRoomIds.clear();
     this.lockedArenaRoomIds.clear();
     this.backgroundAsset = backgroundAssetForUrl(pageUrl);
     this.signageFont = signageFontForUrl(pageUrl);
@@ -1633,6 +1800,7 @@ export class PhaserRenderer {
    */
   setArenaDoorsLocked(roomId: number, locked: boolean): void {
     if (!this.layout || !this.scene) return;
+    if (locked) this.setBossArenaLight(roomId, true);
     if (locked) this.lockedArenaRoomIds.add(roomId);
     else this.lockedArenaRoomIds.delete(roomId);
     const lockedPositions = arenaEntrances(this.layout)
@@ -1650,6 +1818,17 @@ export class PhaserRenderer {
     }
     this.setHostData("arenaDoorsLocked", String(this.doors.filter(entry => !entry.security && entry.locked).length));
     if (toToggle.some(entry => !entry.locked)) this.updateDoors(true);
+  }
+
+  setBossArenaLight(roomId: number, started: boolean): void {
+    if (this.startedArenaRoomIds.has(roomId) === started) return;
+    if (started) this.startedArenaRoomIds.add(roomId);
+    else this.startedArenaRoomIds.delete(roomId);
+    const profile = this.roomLights.get(roomId);
+    if (!profile || !this.bossArenaRoomIds.has(roomId)) return;
+    const color = started ? BOSS_ARENA_FIGHT_COLOR : BOSS_ARENA_CLEAR_COLOR;
+    profile.light.setColor(color);
+    this.setHostData("bossRoomLightColor", color.toString(16).padStart(6, "0"));
   }
 
   private rememberStatic<T extends Phaser.GameObjects.GameObject>(object: T): T {
@@ -1705,7 +1884,7 @@ export class PhaserRenderer {
         ? roomRadius * dimCoverage
         : roomRadius * brightCoverage;
     const color = bossArena
-      ? 0xff3d42
+      ? this.startedArenaRoomIds.has(room.id) ? BOSS_ARENA_FIGHT_COLOR : BOSS_ARENA_CLEAR_COLOR
       : dimRoom
         ? dimRoomColors[Math.abs(seed) % dimRoomColors.length]!
         : 0xf4fbff;
@@ -1826,7 +2005,7 @@ export class PhaserRenderer {
     const boss = layout.nodes.find(room => room.isBossArena);
     if (root) this.setHostData("rootRoomLightIntensity", this.roomLights.get(root.id)!.baseIntensity.toFixed(2));
     if (boss) this.setHostData("bossRoomLightIntensity", this.roomLights.get(boss.id)!.baseIntensity.toFixed(2));
-    this.setHostData("bossRoomLightColor", "ff3d42");
+    this.setHostData("bossRoomLightColor", this.startedArenaRoomIds.size ? "ff3d42" : "ffffff");
   }
 
   private refreshLocalLightVisibility(force = false): void {
@@ -2584,6 +2763,7 @@ export class PhaserRenderer {
       barContainer?.setPosition(item.x + hitboxOffset.x, item.y);
       const sprite = container.getByName("sprite") as Phaser.GameObjects.Sprite;
       this.applyMonsterFrame(container, item, performance.now());
+      this.shakeArenaMonster(item, sprite, performance.now());
       const aura = this.monsterAuras.get(item.id);
       if (aura) {
         aura.x = item.x;
@@ -2622,6 +2802,7 @@ export class PhaserRenderer {
       const sprite = container.getByName("sprite") as Phaser.GameObjects.Sprite;
       const previousAsset = sprite.texture.key;
       this.applyMonsterFrame(container, item, now);
+      this.shakeArenaMonster(item, sprite, now);
       assetChanged ||= previousAsset !== sprite.texture.key;
       const aura = this.monsterAuras.get(item.id);
       if (aura) {
@@ -2654,6 +2835,27 @@ export class PhaserRenderer {
   private monsterOnScreen(item: Monster): boolean {
     // Include tall sprites, debris, shadows and health bars near screen edges.
     return this.pointNearView(item.x, item.y, Math.max(item.size, item.spriteSize) + 96);
+  }
+
+  private shakeArenaMonster(item: Monster, sprite: Phaser.GameObjects.Sprite, now: number): void {
+    const alert = this.bossAlert;
+    if (!alert || !this.bossArenaRoomIds.has(alert.roomId) || alert.roomId !== item.spawnRoomId ||
+        item.roomId !== alert.roomId || item.active || item.dead) {
+      if (this.shakingArenaSprites.has(sprite)) {
+        this.shakingArenaSprites.delete(sprite);
+        const base = worldPoint(item, item.dead ? "destroyedVisualOffset" : "visualOffset");
+        sprite.setPosition(base.x, base.y);
+      }
+      return;
+    }
+    this.shakingArenaSprites.add(sprite);
+    const base = worldPoint(item, "visualOffset");
+    const progress = Math.min(1, Math.max(0, (now - alert.startedAt) / alert.durationMs));
+    const amplitude = 0.6 + 7 * progress * progress;
+    sprite.setPosition(
+      base.x + Math.sin(now * 0.07 + item.seed) * amplitude,
+      base.y + Math.cos(now * 0.09 + item.seed) * amplitude * 0.65,
+    );
   }
 
   private shouldRenderMonster(item: Monster): boolean {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BOSS_FIGHT_ACTIVATION_DELAY_MS, BOSS_FIGHT_DOOR_ENTRY_DISTANCE } from "../../src/client/config";
+import { BOSS_FIGHT_DOOR_ENTRY_DISTANCE } from "../../src/client/config";
 import {
   ARENA_ENTRANCE_KEEP_OUT_DISTANCE,
   arenaEntrances,
@@ -110,7 +110,6 @@ describe("arena entrances", () => {
     const doors = [{ x: 0, y: 0 }, { x: 300, y: 0 }];
     const distance = BOSS_FIGHT_DOOR_ENTRY_DISTANCE;
     expect(distance).toBe(100);
-    expect(BOSS_FIGHT_ACTIVATION_DELAY_MS).toBe(200);
     expect(playerBeyondArenaDoors([], { x: 200, y: 0 }, distance)).toBe(false);
     expect(playerBeyondArenaDoors([doors[0]!], { x: distance, y: 0 }, distance)).toBe(false);
     expect(playerBeyondArenaDoors([doors[0]!], { x: distance + 1, y: 0 }, distance)).toBe(true);
