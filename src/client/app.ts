@@ -109,8 +109,8 @@ import {
   type PlayerState,
 } from "./domain/powerups";
 import { forSpatialCells, indexMonsterHitboxes, monsterBlockingRadii, monsterCollisionCandidates, MonsterFootprintIndex, spatialCellKey } from "./domain/spatial";
-import { buildWallFootprints, ellipseOverlapsWall, securityDoorLeafFootprint, wallBlocksSegment, wallHitboxes,
-  wallHitBySegment, wallOverlapsEllipse, WallRectIndex, type WallRect } from "./domain/wall-collision";
+import { buildWallFootprints, ellipseOverlapsWall, securityDoorAimPoint, securityDoorLeafFootprint, wallBlocksSegment, wallHitboxes,
+  wallHitBySegment, wallOverlapsEllipse, wallSafeProjectileOrigin, WallRectIndex, type WallRect } from "./domain/wall-collision";
 import {
   BARREL_EXPLOSION_DAMAGE,
   BOSS_DEFINITIONS,
@@ -2256,19 +2256,21 @@ function queueEnemyBullet(
 ): void {
   const hitboxRadii = worldPoint(monster, "hitboxRadii");
   const muzzleDistance = Math.max(Math.max(hitboxRadii.x, hitboxRadii.y) + radius + 5, monster.size * 0.42);
-  const origin = actorProjectileOrigin(
+  const muzzle = actorProjectileOrigin(
     monster,
     direction,
     worldPoint(monster, "hitboxOffset"),
-    muzzleDistance,
+    muzzleDistance + forwardOffset,
     lateralOffset,
   );
+  const origin = wallSafeProjectileOrigin(actorCollisionCenter(monster, worldPoint(monster, "hitboxOffset")),
+    muzzle, radius, wallProjectileHitboxes);
   bullets.push({
     id: `${monster.id}-${performance.now()}-${bullets.length}`,
     owner: "enemy",
     damage,
-    x: origin.x + direction.x * forwardOffset,
-    y: origin.y + direction.y * forwardOffset,
+    x: origin.x,
+    y: origin.y,
     vx: direction.x * speed,
     vy: direction.y * speed,
     depthOffsetY: -worldPoint(monster, "hitboxOffset").y,
@@ -3095,22 +3097,14 @@ function handleSecurityDoorPursuit(monster: Monster, dt: number, timestamp: numb
   const nearSide = monster[axis] < leaf[axis] + thickness / 2 ? -1 : 1;
   const face = leaf[axis] + (nearSide === 1 ? thickness : 0);
   const attackCenter = actorCollisionCenter(monster, worldPoint(monster, "hitboxOffset"));
-  const shotLeaf = wallHitboxes([leaf])[0]!;
-  const aim = { ...attackCenter, [axis]: face - nearSide * thickness / 2,
-    [lateral]: Math.max(shotLeaf[lateral] + 16, Math.min(attackCenter[lateral], shotLeaf[lateral] + span - 16)) };
+  const aim = securityDoorAimPoint(leaf, attackCenter, door.side);
   const reach = Math.abs(monster[axis] - face);
   monster.moveDir = cardinalDirection(aim.x - attackCenter.x, aim.y - attackCenter.y);
   const shotRange = Math.min(monsterEngagementRange(monster), monster.projectileRange);
   const ranged = monster.attackPattern !== "melee" && distanceSquared(attackCenter, aim) <= shotRange ** 2;
   if (ranged && wallHitBySegment(attackCenter, aim, { x: 1, y: 1 }, wallProjectileHitboxes)?.securityDoorId === door.id) {
     if (monsterAttackIsReady(monster, timestamp)) {
-      // A monster flush against a leaf would launch its shot through it. Bash
-      // at point-blank range rather than letting the muzzle skip the obstacle.
-      const hitbox = worldPoint(monster, "hitboxRadii");
-      const muzzle = Math.max(hitbox.x + DEFAULT_BULLET_SPEC.radius + 5,
-        hitbox.y + DEFAULT_BULLET_SPEC.radius + 5, monster.size * 0.42);
-      if (Math.abs(attackCenter[axis] - face) <= muzzle) bashSecurityDoor(monster, door, timestamp);
-      else shootEnemyVolley(monster, actorAimDirection(monster, worldPoint(monster, "hitboxOffset"), aim), timestamp);
+      shootEnemyVolley(monster, actorAimDirection(monster, worldPoint(monster, "hitboxOffset"), aim), timestamp);
     }
     return true;
   }
@@ -4169,7 +4163,7 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
     primeSpawnerSpawn: () => Pick<Monster, "id" | "x" | "y"> | null;
     primeMinibossSceneryBlock: () => { monster: Monster; blocker: Decoration } | null;
     primeDoorwayCrowd: () => Monster[];
-    placeCorridorMonster: (id: string, position: Point, linkId: string) => void;
+    placeCorridorMonster: (id: string, position: Point, linkId: string) => Monster | undefined;
     setMonsterAggroRadius: (radius: number | null) => void;
     primeMonsterAttackAnimation: () => number;
     gameTickAt: () => number | null;
@@ -4212,7 +4206,7 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
   scenery: () => currentDecorations.map(({ id, definitionId, corridorId, x, y, roomId, destructible, destroyed, roomAmbush }) =>
     ({ id, definitionId, corridorId, x, y, roomId, destructible, destroyed, roomAmbush })),
   securityDoors: () => structuredClone([...currentSecurityDoors.values()]),
-  placeCorridorMonster(id, position, linkId): void {
+  placeCorridorMonster(id, position, linkId): Monster | undefined {
     const monster = currentMonsters.find(item => item.id === id);
     const link = currentLinksById.get(linkId);
     if (!monster || !link) return;
@@ -4236,6 +4230,7 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
     monster.pathSearchRetryAt = undefined;
     monster.lastPathSearchAt = undefined;
     failedMonsterPaths.forget(monster);
+    return monster;
   },
   lastMonsterPathSearchAt: id => currentMonsters.find(monster => monster.id === id)?.lastPathSearchAt,
   resetMonsterPathPlanningStats(): void {

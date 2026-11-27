@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { corridorDoorDistance } from "../../src/client/domain/corridor-encounters";
 import { pointInCorridor } from "../../src/client/domain/geometry";
+import { actorAimDirection, actorCollisionCenter, actorProjectileOrigin } from "../../src/client/domain/combat";
+import { worldPoint } from "../../src/client/domain/object-geometry";
 import { chooseReachablePath } from "../../src/client/domain/pathfinding";
-import { wallOverlapsEllipse, WallRectIndex } from "../../src/client/domain/wall-collision";
-import { WORLD_GEOMETRY } from "../../src/client/domain/world-specs";
+import { securityDoorAimPoint, securityDoorLeafFootprint, wallBlocksSegment, wallHitboxes, wallHitBySegment,
+  wallOverlapsEllipse, wallSafeProjectileOrigin, WallRectIndex } from "../../src/client/domain/wall-collision";
+import { DEFAULT_BULLET_SPEC, REGULAR_MONSTER_DEFINITIONS, WORLD_GEOMETRY } from "../../src/client/domain/world-specs";
 import type { GraphNode, LayoutLink, Point } from "../../src/client/types";
 
 const source = { id: 1, x: 0, y: -60, width: 120, height: 120 } as GraphNode;
@@ -56,5 +59,62 @@ describe("security door pursuit around corridor bends", () => {
     expect(route?.partial).toBeUndefined();
     expect(route?.path.at(-1)).toEqual(nearFace);
     expect(route?.path.some(point => point.y >= 480)).toBe(true);
+  });
+});
+
+describe("point-blank security door shots", () => {
+  for (const kind of ["shooter-light", "shooter-heavy"] as const) {
+    for (const side of ["E", "S"] as const) {
+      it.each([-1, 1])(`${kind} hits a ${side} door from side %s without spawning through it`, nearSide => {
+        const definition = REGULAR_MONSTER_DEFINITIONS[kind];
+        const leaf = { ...securityDoorLeafFootprint({ side, position: { x: 0, y: 0 } }), securityDoorId: "door" };
+        const axis = side === "E" ? "x" : "y";
+        const lateral = side === "E" ? "y" : "x";
+        const thickness = side === "E" ? leaf.width : leaf.height;
+        const span = side === "E" ? leaf.height : leaf.width;
+        const footprint = worldPoint(definition, "footprintRadii");
+        const anchor = { x: 0, y: 0,
+          [axis]: leaf[axis] + (nearSide > 0 ? thickness : 0) + nearSide * (footprint[axis] + 1),
+          [lateral]: leaf[lateral] + span / 2 };
+        const offset = worldPoint(definition, "hitboxOffset");
+        const center = actorCollisionCenter(anchor, offset);
+        const aim = securityDoorAimPoint(leaf, center, side);
+        const walls = new WallRectIndex(wallHitboxes([leaf]));
+        const direction = actorAimDirection(anchor, offset, aim);
+        const radius = DEFAULT_BULLET_SPEC.radius;
+        const hitbox = worldPoint(definition, "hitboxRadii");
+        const muzzleDistance = Math.max(hitbox.x + radius + 5, hitbox.y + radius + 5, definition.size * 0.42);
+        const muzzle = actorProjectileOrigin(anchor, direction, offset, muzzleDistance);
+        expect(wallHitBySegment(center, aim, { x: 1, y: 1 }, walls)?.securityDoorId).toBe("door");
+        const origin = wallSafeProjectileOrigin(center, muzzle, radius, walls);
+        const next = { x: origin.x + direction.x * 8, y: origin.y + direction.y * 8 };
+        expect(wallHitBySegment(origin, next, { x: radius, y: radius }, walls)?.securityDoorId).toBe("door");
+        if (!wallOverlapsEllipse(center, { x: radius, y: radius }, walls)) {
+          expect(wallBlocksSegment(center, origin, { x: radius, y: radius }, walls)).toBe(false);
+        } else {
+          expect(origin).toEqual(center);
+        }
+      });
+    }
+  }
+
+  it("keeps a nonzero firing direction even at the center of a door's projectile hitbox", () => {
+    const leaf = securityDoorLeafFootprint({ side: "S", position: { x: 0, y: 0 } });
+    const shotLeaf = wallHitboxes([leaf])[0]!;
+    const center = { x: shotLeaf.x + shotLeaf.width / 2, y: shotLeaf.y + shotLeaf.height / 2 };
+    const aim = securityDoorAimPoint(leaf, center, "S");
+    expect(aim).not.toEqual(center);
+    expect(wallOverlapsEllipse(aim, { x: 1, y: 1 }, new WallRectIndex([shotLeaf]))).toBe(true);
+  });
+
+  it("preserves unobstructed spread offsets, but cannot skip a wall with a lateral/forward muzzle offset", () => {
+    const from = { x: 0, y: 0 };
+    const muzzle = actorProjectileOrigin(from, { x: 1, y: 0 }, { x: 0, y: 0 }, 100, 15);
+    expect(wallSafeProjectileOrigin(from, muzzle, 4, new WallRectIndex([]))).toEqual(muzzle);
+    const walls = new WallRectIndex([{ x: 30, y: -50, width: 10, height: 100 }]);
+    const origin = wallSafeProjectileOrigin(from, muzzle, 4, walls);
+    expect(origin.x).toBeCloseTo(26, 1);
+    expect(wallBlocksSegment(from, origin, { x: 4, y: 4 }, walls)).toBe(false);
+    expect(wallBlocksSegment(origin, { x: origin.x + 8, y: origin.y }, { x: 4, y: 4 }, walls)).toBe(true);
   });
 });

@@ -1695,5 +1695,5 @@ Do not run the e2e tests. I'll do this as a last step.
 - generation.ts is pretty huge, should be refactored into several smaller modules
 * Bugs
 - When a shooting walker is right at the security door, it doesn't attempt to break the door because it doesn't have a bash ability.
-- Security doors on rooms are opening automatically before the room is revealed. These should remain closed until the player reveals the room.
-- Curving bullet powerup curves towards monsters in unrevealed rooms (possibly when paired with adjacent minimap reveal powerup)
+- Sometimes security doors on rooms are opening automatically before the room is revealed. These should remain closed until the player reveals the room.
+- Curving bullet powerup curves towards monsters in unrevealed rooms (possibly when paired with adjacent minimap reveal powerup).

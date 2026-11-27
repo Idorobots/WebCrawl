@@ -3,7 +3,9 @@ import type { SecurityDoor } from "../../src/client/domain/corridor-encounters";
 import { SECURITY_DOOR_MAX_HP, SECURITY_DOOR_RADIUS } from "../../src/client/domain/corridor-encounters";
 import { ROOM_AMBUSH_TRIGGER_RADIUS, sceneryAmbushOutcome } from "../../src/client/domain/generation";
 import { pointInCorridor, pointInRoomFloor } from "../../src/client/domain/geometry";
-import { DECORATION_DEFINITIONS, SCENERY_DEFINITIONS, WORLD_GEOMETRY } from "../../src/client/domain/world-specs";
+import { DECORATION_DEFINITIONS, REGULAR_MONSTER_DEFINITIONS, SCENERY_DEFINITIONS, WORLD_GEOMETRY } from "../../src/client/domain/world-specs";
+import { worldPoint } from "../../src/client/domain/object-geometry";
+import { securityDoorLeafFootprint } from "../../src/client/domain/wall-collision";
 import { doorModuleStyles } from "../../src/client/render/corridor-render-plan";
 import { LIGHT_DETAIL_STORAGE_KEY } from "../../src/client/render/light-detail";
 import type { Decoration, DungeonLayout, Monster, Point, PowerupKind, WeaponKind } from "../../src/client/types";
@@ -16,7 +18,7 @@ type TestWindow = Window & {
     discoveredCorridors(): string[];
     closedSecurityDoors(): string[];
     lastMonsterPathSearchAt(id: string): number | undefined;
-    placeCorridorMonster(id: string, position: Point, linkId: string): void;
+    placeCorridorMonster(id: string, position: Point, linkId: string): Monster | undefined;
     monsters(): Pick<Monster, "id" | "kind" | "x" | "y" | "roomId" | "spawnCorridorId" | "active" | "dead" | "speed" | "bossKind">[];
     scenery(): Pick<Decoration, "id" | "definitionId" | "x" | "y" | "roomId" | "corridorId" | "destructible" | "destroyed" | "roomAmbush">[];
     loot(): Array<Point & { id: string; kind: string; placement: string | null; powerup: PowerupKind | null }>;
@@ -33,6 +35,8 @@ type TestWindow = Window & {
     navigate(url: string): Promise<void>;
     goBack(): Promise<void>;
   };
+  __doorShooter?: Monster;
+  __doorShots?: Array<{ at: number; kind: Monster["attackKind"] }>;
 };
 
 const url = "https://example.com/corridor-encounters";
@@ -314,6 +318,80 @@ test("compound corridors reveal furnishings, rooms show debris, and security doo
   await expect(host).toHaveAttribute("data-floor", "1");
   await teleport(page, door!.position);
   await expect.poll(state).toMatchObject({ hp: 0, visible: false, barWidth: null });
+});
+
+for (const kind of ["shooter-light", "shooter-heavy"] as const) test(`${kind} shoots security doors at point-blank range from both sides`, async ({ page }) => {
+  test.setTimeout(180_000);
+  const host = await openFixture(page);
+  const initial = await page.evaluate(() => {
+    const target = window as unknown as TestWindow;
+    const api = target.__webcrawlTest;
+    api.setPlayerInvulnerable(true);
+    api.setMonsterAggroRadius(0);
+    api.defeatAllMonsters();
+    let previousAttack = -Infinity;
+    target.__webcrawlScene.events.on("postupdate", () => {
+      const monster = target.__doorShooter;
+      if (!monster || !Number.isFinite(monster.lastAttackAt) || monster.lastAttackAt === previousAttack) return;
+      previousAttack = monster.lastAttackAt;
+      target.__doorShots!.push({ at: previousAttack, kind: monster.attackKind });
+    });
+    return { doors: api.securityDoors(), monsterId: api.monsters().find(item => item.kind === "melee-light")?.id };
+  });
+  expect(initial.monsterId).toBeDefined();
+  const definition = REGULAR_MONSTER_DEFINITIONS[kind];
+  const footprint = worldPoint(definition, "footprintRadii");
+  for (const side of ["E", "S"] as const) for (const nearSide of [-1, 1]) {
+    const door = initial.doors.find(item => item.side === side && item.roomDoorRoomId === undefined)!;
+    expect(door).toBeDefined();
+    const leaf = securityDoorLeafFootprint({ side, position: door.position });
+    const axis = side === "E" ? "x" : "y";
+    const lateral = side === "E" ? "y" : "x";
+    const thickness = side === "E" ? leaf.width : leaf.height;
+    const span = side === "E" ? leaf.height : leaf.width;
+    const actor = { ...door.position,
+      [axis]: leaf[axis] + (nearSide > 0 ? thickness : 0) + nearSide * (footprint[axis] + 1),
+      [lateral]: leaf[lateral] + span / 2 };
+    const player = { ...actor, [axis]: leaf[axis] + thickness / 2 - nearSide * 200 };
+    await page.evaluate(() => (window as unknown as TestWindow).__webcrawlTest.setMonsterAggroRadius(0));
+    await teleport(page, player);
+    await expect(host).toHaveAttribute("data-player-x", String(Math.round(player.x)));
+    await expect(host).toHaveAttribute("data-player-y", String(Math.round(player.y)));
+    await page.evaluate(({ id, actor, linkId, definition }) => {
+      const target = window as unknown as TestWindow;
+      const monster = target.__webcrawlTest.placeCorridorMonster(id, actor, linkId);
+      if (!monster) throw new Error("Door shooter unavailable");
+      Object.assign(monster, definition, { miniboss: false, hp: 1000, maxHp: 1000,
+        lastAttackAt: -Infinity, attackKind: undefined });
+      target.__doorShooter = monster;
+      target.__doorShots = [];
+      target.__webcrawlScene.cameras.main.stopFollow().centerOn(actor.x, actor.y);
+    }, { id: initial.monsterId!, actor, linkId: door.linkId, definition });
+    await expect.poll(() => page.evaluate(id =>
+      (window as unknown as TestWindow).__webcrawlTest.closedSecurityDoors().includes(id), door.id)).toBe(true);
+    const hp = await page.evaluate(id => {
+      const api = (window as unknown as TestWindow).__webcrawlTest;
+      const hp = api.securityDoors().find(item => item.id === id)!.hp;
+      api.setMonsterAggroRadius(Infinity);
+      return hp;
+    }, door.id);
+    await expect.poll(() => page.evaluate(id =>
+      (window as unknown as TestWindow).__webcrawlTest.securityDoors().find(item => item.id === id)!.hp,
+    door.id), { timeout: 20_000 }).toBeLessThanOrEqual(hp - definition.attackDamage * 2);
+    const result = await page.evaluate(() => {
+      const target = window as unknown as TestWindow;
+      target.__webcrawlTest.setMonsterAggroRadius(0);
+      return { shots: target.__doorShots!, lastSearch: target.__doorShooter!.lastPathSearchAt,
+        position: { x: target.__doorShooter!.x, y: target.__doorShooter!.y } };
+    });
+    expect(result.position).toEqual(actor);
+    expect(result.lastSearch).toBeUndefined();
+    expect(result.shots.length).toBeGreaterThanOrEqual(2);
+    expect(result.shots.every(shot => shot.kind === "ranged")).toBe(true);
+    for (let index = 1; index < result.shots.length; index++) {
+      expect(result.shots[index]!.at - result.shots[index - 1]!.at).toBeGreaterThanOrEqual(definition.attackCooldownMs);
+    }
+  }
 });
 
 test("monsters reach a sealed security door around a corridor bend without repeated player searches", async ({ page }) => {

@@ -126,6 +126,23 @@ export function securityDoorLeafFootprint(door: DoorModulePlan): WallRect {
   return { x: door.position.x + x, y: door.position.y + first.y, width: second.x - x, height: first.height };
 }
 
+/** Aim in projectile space, including when a walker is already inside the shifted hitbox. */
+export function securityDoorAimPoint(leaf: WallRect, from: Point, side: "E" | "S"): Point {
+  const hitbox = wallHitboxes([leaf])[0]!;
+  const axis = side === "E" ? "x" : "y";
+  const lateral = side === "E" ? "y" : "x";
+  const thickness = side === "E" ? hitbox.width : hitbox.height;
+  const span = side === "E" ? hitbox.height : hitbox.width;
+  const middle = hitbox[axis] + thickness / 2;
+  const margin = Math.min(16, span / 2);
+  return {
+    ...from,
+    // A zero-length aim would leave a stationary bullet inside the leaf.
+    [axis]: from[axis] === middle ? middle - thickness / 4 : middle,
+    [lateral]: Math.max(hitbox[lateral] + margin, Math.min(from[lateral], hitbox[lateral] + span - margin)),
+  };
+}
+
 export class WallRectIndex {
   readonly rects: readonly WallRect[];
   private readonly cells = new Map<string, Set<WallRect>>();
@@ -205,4 +222,23 @@ export function wallHitBySegment(from: Point, to: Point, radii: EllipseRadii, in
     breakableHit ??= rect;
   }
   return breakableHit;
+}
+
+/** Keep the muzzle on the actor's side of the first wall; normal bullet movement resolves the hit. */
+export function wallSafeProjectileOrigin(from: Point, muzzle: Point, radius: number, index: WallRectIndex): Point {
+  const radii = { x: radius, y: radius };
+  if (!wallBlocksSegment(from, muzzle, radii, index)) return muzzle;
+  if (wallOverlapsEllipse(from, radii, index)) return { ...from };
+  let left = 0;
+  let right = 1;
+  const pointAt = (fraction: number): Point => ({
+    x: from.x + (muzzle.x - from.x) * fraction,
+    y: from.y + (muzzle.y - from.y) * fraction,
+  });
+  for (let iteration = 0; iteration < 12; iteration++) {
+    const middle = (left + right) / 2;
+    if (wallBlocksSegment(from, pointAt(middle), radii, index)) right = middle;
+    else left = middle;
+  }
+  return pointAt(left);
 }
