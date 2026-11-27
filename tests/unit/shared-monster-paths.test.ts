@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { chooseReachablePath, PathSearchBudget, SharedPathCache, walkableSegment } from "../../src/client/domain/pathfinding";
+import { chooseReachablePath, monsterPathSearchIsDue, pathTargetChanged, PathSearchBudget, SharedPathCache, walkableSegment } from "../../src/client/domain/pathfinding";
 import { wallBlocksSegment, wallOverlapsEllipse, WallRectIndex } from "../../src/client/domain/wall-collision";
-import type { Point } from "../../src/client/types";
+import type { Monster, Point } from "../../src/client/types";
 
 describe("shared static monster paths", () => {
   const key = "35,35:false::1";
@@ -124,5 +124,64 @@ describe("aggregate monster search budget", () => {
     expect(searches).toBe(10);
     budget.clear();
     expect(budget.take(999)).toBe(true);
+  });
+});
+
+describe("path target staleness", () => {
+  const target = { x: 200, y: 0 };
+
+  it("does not treat a monster with no planned target as stale every tick", () => {
+    expect(pathTargetChanged(undefined, undefined, 1, [target])).toBe(false);
+  });
+
+  it("keeps small player jitter from rerouting", () => {
+    expect(pathTargetChanged(1, { x: 220, y: 10 }, 1, [target])).toBe(false);
+  });
+
+  it("reroutes when the target room or actual point changes", () => {
+    expect(pathTargetChanged(1, target, 2, [target])).toBe(true);
+    expect(pathTargetChanged(1, target, 1, [{ x: 300, y: 0 }])).toBe(true);
+  });
+});
+
+describe("monster path retry scheduling", () => {
+  const target = { x: 200, y: 0 };
+
+  it.each(["no plan", "old point", "old room"])("backs off cache lookups after budget denial with %s", plan => {
+    const monster: Partial<Monster> = {
+      path: [],
+      pathPursuitRoomId: plan === "no plan" ? undefined : plan === "old room" ? 2 : 1,
+      pathTargetX: plan === "no plan" ? undefined : 0,
+      pathTargetY: plan === "no plan" ? undefined : 0,
+    };
+    const budget = new PathSearchBudget();
+    budget.take(0);
+    const lookup = vi.fn(() => null);
+    for (let timestamp = 8; timestamp <= 56; timestamp += 8) {
+      if (!monsterPathSearchIsDue(monster, 1, [target], timestamp, 600)) continue;
+      lookup();
+      expect(budget.take(timestamp)).toBe(false);
+      monster.pathSearchRetryAt = monster.nextPathRefreshAt = timestamp + 50;
+    }
+    expect(lookup).toHaveBeenCalledTimes(1);
+    // Even another target/room change cannot wake a denied attempt early.
+    expect(monsterPathSearchIsDue(monster, 3, [{ x: 400, y: 0 }], 57, 600)).toBe(false);
+    expect(monsterPathSearchIsDue(monster, 1, [target], 58, 600)).toBe(true);
+  });
+
+  it("keeps the retry deadline when a blocked step invalidates the route refresh", () => {
+    const monster = { nextPathRefreshAt: 0, pathSearchRetryAt: 100 };
+    expect(monsterPathSearchIsDue(monster, 1, [target], 99, 600)).toBe(false);
+    expect(monsterPathSearchIsDue(monster, 1, [target], 100, 600)).toBe(true);
+  });
+
+  it("keeps complete routes and the minimum interval between actual searches", () => {
+    const monster = { path: [target], pathPursuitRoomId: 1, pathTargetX: target.x, pathTargetY: target.y,
+      lastPathSearchAt: 0, nextPathRefreshAt: 850 };
+    expect(monsterPathSearchIsDue(monster, 1, [target], 1000, 600)).toBe(false);
+    expect(monsterPathSearchIsDue(monster, 2, [target], 599, 600)).toBe(false);
+    expect(monsterPathSearchIsDue(monster, 2, [target], 600, 600)).toBe(true);
+    expect(monsterPathSearchIsDue({ ...monster, path: [] }, 1, [target], 849, 600)).toBe(false);
+    expect(monsterPathSearchIsDue({ ...monster, path: [] }, 1, [target], 850, 600)).toBe(true);
   });
 });

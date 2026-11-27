@@ -302,6 +302,8 @@ export interface Monster extends Point, RelativeObjectGeometry {
   pathTargetX?: number;
   pathTargetY?: number;
   nextPathRefreshAt?: number;
+  /** Budget-denied attempts sleep independently of route target invalidation. */
+  pathSearchRetryAt?: number;
   lastPathSearchAt?: number;
   blockedMoveCount?: number;
   nextCrowdAvoidanceAt?: number;

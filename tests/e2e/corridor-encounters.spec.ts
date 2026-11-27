@@ -13,8 +13,11 @@ type TestWindow = Window & {
   __webcrawlTest: {
     layout(): DungeonLayout;
     securityDoors(): SecurityDoor[];
+    discoveredCorridors(): string[];
+    closedSecurityDoors(): string[];
     lastMonsterPathSearchAt(id: string): number | undefined;
-    monsters(): Pick<Monster, "id" | "kind" | "x" | "y" | "roomId" | "spawnCorridorId" | "active" | "dead">[];
+    placeCorridorMonster(id: string, position: Point, linkId: string): void;
+    monsters(): Pick<Monster, "id" | "kind" | "x" | "y" | "roomId" | "spawnCorridorId" | "active" | "dead" | "speed" | "bossKind">[];
     scenery(): Pick<Decoration, "id" | "definitionId" | "x" | "y" | "roomId" | "corridorId" | "destructible" | "destroyed" | "roomAmbush">[];
     loot(): Array<Point & { id: string; kind: string; placement: string | null; powerup: PowerupKind | null }>;
     teleportPlayerTo(x: number, y: number): void;
@@ -311,6 +314,162 @@ test("compound corridors reveal furnishings, rooms show debris, and security doo
   await expect(host).toHaveAttribute("data-floor", "1");
   await teleport(page, door!.position);
   await expect.poll(state).toMatchObject({ hp: 0, visible: false, barWidth: null });
+});
+
+test("monsters reach a sealed security door around a corridor bend without repeated player searches", async ({ page }) => {
+  test.setTimeout(120_000);
+  await openFixture(page);
+  const setup = await page.evaluate(() => {
+    const api = (window as unknown as TestWindow).__webcrawlTest;
+    api.setPlayerInvulnerable(true);
+    api.setMonsterAggroRadius(0);
+    const layout = api.layout();
+    const monster = api.monsters().find(item => !item.dead && item.kind === "melee-light");
+    if (!layout || !monster) return null;
+    for (const door of api.securityDoors()) {
+      if (door.roomDoorRoomId !== undefined) continue;
+      const link = layout.links.find(item => item.id === door.linkId);
+      if (!link) continue;
+      const runs = link.points.slice(1).map((end, index) => {
+        const start = link.points[index]!;
+        return { start, end, length: Math.hypot(end.x - start.x, end.y - start.y) };
+      });
+      for (let index = 1; index < runs.length; index++) {
+        const previous = runs[index - 1]!;
+        const run = runs[index]!;
+        if (previous.length < 700 || run.length < 340) continue;
+        const along = (door.x - run.start.x) * (run.end.x - run.start.x) / run.length +
+          (door.y - run.start.y) * (run.end.y - run.start.y) / run.length;
+        const beforeBend = (door.x - previous.start.x) * (previous.end.x - previous.start.x) / previous.length +
+          (door.y - previous.start.y) * (previous.end.y - previous.start.y) / previous.length;
+        if (Math.abs(along) > 1 || beforeBend < 540 || beforeBend > previous.length - 400 ||
+          Math.hypot(door.x - previous.start.x - (previous.end.x - previous.start.x) * beforeBend / previous.length,
+            door.y - previous.start.y - (previous.end.y - previous.start.y) * beforeBend / previous.length) > 1) continue;
+        const actor = { x: run.start.x + (run.end.x - run.start.x) * 330 / run.length,
+          y: run.start.y + (run.end.y - run.start.y) * 330 / run.length };
+        const player = { x: door.x - (previous.end.x - previous.start.x) * 500 / previous.length,
+          y: door.y - (previous.end.y - previous.start.y) * 500 / previous.length };
+        if (Math.hypot(actor.x - player.x, actor.y - player.y) > 1200) continue;
+        return { link, door, monsterId: monster.id, actor, player };
+      }
+    }
+    return null;
+  });
+  expect(setup).not.toBeNull();
+  const { link, door, monsterId, actor, player } = setup!;
+  const axis = door.side === "E" ? "x" : "y";
+  const lateral = axis === "x" ? "y" : "x";
+  const fraction = (door[axis] - actor[axis]) / (player[axis] - actor[axis]);
+  expect(Math.abs(actor[lateral] + (player[lateral] - actor[lateral]) * fraction - door[lateral]))
+    .toBeGreaterThan(WORLD_GEOMETRY.corridorHalfWidth + 24);
+  await teleport(page, { x: link.source.x, y: link.source.y });
+  const inward = { N: { x: 0, y: -1 }, S: { x: 0, y: 1 }, E: { x: 1, y: 0 }, W: { x: -1, y: 0 } }[link.direction];
+  await teleport(page, { x: link.points[0]!.x + inward.x * 61,
+    y: link.points[0]!.y + inward.y * 61 + (inward.x ? WORLD_GEOMETRY.verticalDoorPassableOffsetY : 0) });
+  await teleport(page, player);
+  const host = page.locator("#gameCanvas");
+  await expect(host).toHaveAttribute("data-player-x", String(Math.round(player.x)));
+  await expect(host).toHaveAttribute("data-player-y", String(Math.round(player.y)));
+  await page.evaluate(({ monsterId, actor, linkId }) => {
+    const api = (window as unknown as TestWindow).__webcrawlTest;
+    api.defeatAllMonsters();
+    api.placeCorridorMonster(monsterId, actor, linkId);
+    api.setMonsterAggroRadius(2000);
+  }, { monsterId, actor, linkId: link.id });
+  await expect.poll(() => page.evaluate(id =>
+    (window as unknown as TestWindow).__webcrawlTest.securityDoors().find(item => item.id === id)?.hp,
+  door.id), { timeout: 20_000 }).toBeLessThan(door.hp);
+  const firstSearch = await page.evaluate(id =>
+    (window as unknown as TestWindow).__webcrawlTest.lastMonsterPathSearchAt(id), monsterId);
+  expect(firstSearch).toBeDefined();
+  await page.waitForTimeout(2600);
+  expect(await page.evaluate(id =>
+    (window as unknown as TestWindow).__webcrawlTest.lastMonsterPathSearchAt(id), monsterId)).toBe(firstSearch);
+});
+
+test("monsters target a sealed security door before its corridor is discovered", async ({ page }) => {
+  test.setTimeout(120_000);
+  await openFixture(page);
+  const setup = await page.evaluate(() => {
+    const api = (window as unknown as TestWindow).__webcrawlTest;
+    api.setPlayerInvulnerable(true);
+    api.setMonsterAggroRadius(0);
+    const layout = api.layout();
+    const monster = api.monsters().find(item => !item.dead && !item.bossKind &&
+      (item.kind.startsWith("shooter") || item.speed > 0));
+    if (!layout || !monster) return null;
+    const pointAt = (link: DungeonLayout["links"][number], distance: number) => {
+      let remaining = distance;
+      for (let index = 1; index < link.points.length; index++) {
+        const start = link.points[index - 1]!;
+        const end = link.points[index]!;
+        const length = Math.hypot(end.x - start.x, end.y - start.y);
+        if (remaining <= length || index === link.points.length - 1) {
+          const fraction = length ? Math.min(1, remaining / length) : 0;
+          return { x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction };
+        }
+        remaining -= length;
+      }
+      return link.points[link.points.length - 1]!;
+    };
+    for (const door of api.securityDoors()) {
+      if (door.roomDoorRoomId !== undefined) continue;
+      const link = layout.links.find(item => item.id === door.linkId);
+      if (!link || link.points.length < 2) continue;
+      let traveled = 0;
+      let doorDistance = 0;
+      for (let index = 1; index < link.points.length; index++) {
+        const start = link.points[index - 1]!;
+        const end = link.points[index]!;
+        const length = Math.hypot(end.x - start.x, end.y - start.y);
+        const fraction = length ? Math.max(0, Math.min(1,
+          ((door.x - start.x) * (end.x - start.x) + (door.y - start.y) * (end.y - start.y)) / length ** 2)) : 0;
+        const x = start.x + (end.x - start.x) * fraction;
+        const y = start.y + (end.y - start.y) * fraction;
+        if (Math.hypot(door.x - x, door.y - y) < 2) { doorDistance = traveled + fraction * length; break; }
+        traveled += length;
+      }
+      const total = link.points.slice(1).reduce((sum, point, index) =>
+        sum + Math.hypot(point.x - link.points[index]!.x, point.y - link.points[index]!.y), 0);
+      const targetSide = doorDistance >= 400;
+      const sourceSide = total - doorDistance >= 400;
+      if (!targetSide && !sourceSide) continue;
+      const room = targetSide
+        ? layout.nodes.find(item => item.id === link.target.id)
+        : layout.nodes.find(item => item.id === link.source.id);
+      if (!room) continue;
+      const actor = pointAt(link, targetSide ? doorDistance - 320 : doorDistance + 320);
+      return { door, link, room, actor, monsterId: monster.id };
+    }
+    return null;
+  });
+  expect(setup).not.toBeNull();
+  const { door, link, room, actor, monsterId } = setup!;
+  await teleport(page, { x: room.x, y: room.y });
+  await page.evaluate(({ monsterId, actor, linkId }) => {
+    const api = (window as unknown as TestWindow).__webcrawlTest;
+    api.defeatAllMonsters();
+    api.placeCorridorMonster(monsterId, actor, linkId);
+    api.setMonsterAggroRadius(Number.POSITIVE_INFINITY);
+  }, { monsterId, actor, linkId: link.id });
+  expect(await page.evaluate(() => (window as unknown as TestWindow).__webcrawlTest.discoveredCorridors()))
+    .not.toContain(link.id);
+  expect(await page.evaluate(() => (window as unknown as TestWindow).__webcrawlTest.closedSecurityDoors()))
+    .toContain(door.id);
+  // Keep the camera on the player while leaving this distant corridor active.
+  await page.evaluate(({ actor, room }) => {
+    const camera = (window as unknown as TestWindow).__webcrawlScene.cameras.main;
+    const offset = Math.max(Math.abs(actor.x - room.x) / camera.width, Math.abs(actor.y - room.y) / camera.height);
+    camera.setZoom(0.85 / offset).stopFollow().centerOn(room.x, room.y);
+  }, { actor, room });
+  await expect.poll(() => page.evaluate(id =>
+    (window as unknown as TestWindow).__webcrawlTest.securityDoors().find(item => item.id === id)?.hp,
+  door.id), { timeout: 30_000 }).toBeLessThan(door.hp);
+  const firstSearch = await page.evaluate(id =>
+    (window as unknown as TestWindow).__webcrawlTest.lastMonsterPathSearchAt(id), monsterId);
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(id =>
+    (window as unknown as TestWindow).__webcrawlTest.lastMonsterPathSearchAt(id), monsterId)).toBe(firstSearch);
 });
 
 test("destroyed scenery spawns one ambush monster or one collectible powerup, with results saved on return", async ({ page }) => {

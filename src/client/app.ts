@@ -94,12 +94,12 @@ import {
   sceneryAmbushOutcome,
   sceneryAmbushPowerupDrop,
 } from "./domain/generation";
-import { approachRoomSecurityDoor, buildSecurityDoors, isSecurityDoor, securityDoorCanSeal,
+import { approachRoomSecurityDoor, buildSecurityDoors, corridorDoorDistance, isSecurityDoor, securityDoorCanSeal,
   SECURITY_DOOR_RADIUS, type SecurityDoor } from "./domain/corridor-encounters";
 import { contentPagesForRoom, domToGraph } from "./domain/graph";
 import { layoutOrthogonal } from "./domain/layout";
 import { advanceMonsterStatuses, applyBulletStatuses, monsterMovementSpeed, stunMonster } from "./domain/monster-status";
-import { chooseReachablePath, FailedPathCache, monsterEscapeStep, PathSearchBudget, SharedPathCache, walkableApproachPoint, walkableSegment } from "./domain/pathfinding";
+import { chooseReachablePath, FailedPathCache, monsterEscapeStep, monsterPathSearchIsDue, PathSearchBudget, SharedPathCache, walkableApproachPoint, walkableSegment } from "./domain/pathfinding";
 import { closestPortalWithUrl, entryPortalFor, hasBlockingPortalMonsters, initialPlayerPosition, updatePortalAvailability, updatePortalContacts } from "./domain/portals";
 import { scoreForRun, timedShieldState, type LootInventory } from "./domain/scoring";
 import {
@@ -150,6 +150,7 @@ import type {
   DungeonLayout,
   GraphNode,
   HighScore,
+  LayoutLink,
   LoadPageOptions,
   LootItem,
   Monster,
@@ -301,6 +302,7 @@ const navigationHistory: string[] = [];
 const navigationReturnRooms: Array<number | null> = [];
 
 let currentLayout: DungeonLayout | null = null;
+let currentLinksById = new Map<string, LayoutLink>();
 let currentCorridorJunctions: CorridorJunction[] = [];
 let currentGraph: DungeonGraph | null = null;
 let currentAuthoredRooms: AuthoredRooms | null = null;
@@ -320,6 +322,8 @@ let currentSpawners: Decoration[] = [];
 const currentRoomAmbushProps = new Map<number, Decoration[]>();
 let currentSecurityDoors = new Map<string, SecurityDoor>();
 let closedSecurityLeaves = new WallRectIndex([]);
+let closedSecurityLeavesByRoom = new Map<number, WallRect[]>();
+let closedSecurityLeavesByLink = new Map<string, WallRect[]>();
 let currentArenaEntrances: Point[] = [];
 let currentArenaDoorsByRoom = new Map<number, Point[]>();
 const vendingContacts = new Map<string, number>();
@@ -341,6 +345,13 @@ const failedMonsterPaths = new FailedPathCache();
 let monsterAggroRadiusOverride: number | null = null;
 const sharedMonsterPaths = new SharedPathCache();
 const monsterPathSearchBudget = new PathSearchBudget();
+interface MonsterPathPlanningStats {
+  attempts: number;
+  searches: number;
+  budgetDenials: number;
+  approachScans: number;
+}
+let monsterPathPlanningStats: MonsterPathPlanningStats | null = null;
 const crowdApproaches = new WeakMap<Monster, { point: Point; player: Point; roomId: number | null; retryAt: number }>();
 const MONSTER_PATH_REFRESH_MS = 600;
 const discoveredRoomsByPage = new Map<string, Set<number>>();
@@ -1183,6 +1194,8 @@ function unloadLevel(): void {
   currentRoomAmbushProps.clear();
   currentSecurityDoors.clear();
   closedSecurityLeaves = new WallRectIndex([]);
+  closedSecurityLeavesByRoom = new Map();
+  closedSecurityLeavesByLink = new Map();
   currentArenaEntrances = [];
   currentArenaDoorsByRoom.clear();
   currentStairs = [];
@@ -1197,6 +1210,7 @@ function unloadLevel(): void {
   staticWallFootprints = [];
   wallProjectileHitboxes = new WallRectIndex([]);
   currentLayout = null;
+  currentLinksById = new Map();
   currentGraph = null;
   currentAuthoredRooms = null;
   currentCorridorJunctions = [];
@@ -2401,22 +2415,22 @@ function nearbyPathScenery(monster: Monster): Set<Decoration> {
   return scenery;
 }
 
-function monsterPathIsUnreachable(monster: Monster): boolean {
+function monsterPathIsUnreachable(monster: Monster, target: Point = player): boolean {
   if (!failedMonsterPaths.has(monster)) return false;
-  const unchanged = failedMonsterPaths.unchanged(monster, { ...player, roomId: currentRoomId },
+  const unchanged = failedMonsterPaths.unchanged(monster, { ...target, roomId: currentRoomId },
     performance.now());
   if (!unchanged) monster.nextPathRefreshAt = 0;
   return unchanged;
 }
 
-function rememberUnreachableMonsterPath(monster: Monster): void {
+function rememberUnreachableMonsterPath(monster: Monster, target: Point = player): void {
   // These are static reachability failures: moving crowds do not change them.
   // Crowd-blocked movement keeps its route and checks the live blockers every tick.
   failedMonsterPaths.remember(monster, nearbyPathScenery(monster),
-    { ...player, roomId: currentRoomId }, performance.now() + 2_000 + monster.seed % 500);
+    { ...target, roomId: currentRoomId }, performance.now() + 2_000 + monster.seed % 500);
 }
 
-function monsterApproachPoint(monster: Monster): Point | null {
+function monsterApproachPoint(monster: Monster, timestamp: number): Point | null | undefined {
   if (monsterPathIsUnreachable(monster)) return null;
   const crowd = crowdApproaches.get(monster);
   if (crowd) {
@@ -2436,6 +2450,13 @@ function monsterApproachPoint(monster: Monster): Point | null {
       return crowd.point;
     }
   }
+  // Without a route to follow, a denied/backed-off search would otherwise pay
+  // for a fresh visibility scan every tick.
+  // Undefined means deferred, rather than "no approach exists" (null). The
+  // caller must keep the old target and skip planning until the retry is due.
+  if (!monster.path?.length && timestamp < Math.max(monster.nextPathRefreshAt ?? 0,
+    monster.pathSearchRetryAt ?? 0)) return undefined;
+  if (monsterPathPlanningStats) monsterPathPlanningStats.approachScans++;
   return walkableApproachPoint(
     player,
     monster,
@@ -2477,17 +2498,17 @@ function adoptCrowdApproach(monster: Monster, point: Point): void {
   failedMonsterPaths.forget(monster);
 }
 
-function monsterPathBounds(monster: Monster, target: Point, via?: Point): {
+function monsterPathBounds(monster: Monster, target: Point, via: readonly Point[] = []): {
   minX: number;
   maxX: number;
   minY: number;
   maxY: number;
 } {
   return {
-    minX: Math.min(monster.x, target.x, via?.x ?? target.x) - WORLD_GEOMETRY.pathBoundsPadding,
-    maxX: Math.max(monster.x, target.x, via?.x ?? target.x) + WORLD_GEOMETRY.pathBoundsPadding,
-    minY: Math.min(monster.y, target.y, via?.y ?? target.y) - WORLD_GEOMETRY.pathBoundsPadding,
-    maxY: Math.max(monster.y, target.y, via?.y ?? target.y) + WORLD_GEOMETRY.pathBoundsPadding,
+    minX: Math.min(monster.x, target.x, ...via.map(point => point.x)) - WORLD_GEOMETRY.pathBoundsPadding,
+    maxX: Math.max(monster.x, target.x, ...via.map(point => point.x)) + WORLD_GEOMETRY.pathBoundsPadding,
+    minY: Math.min(monster.y, target.y, ...via.map(point => point.y)) - WORLD_GEOMETRY.pathBoundsPadding,
+    maxY: Math.max(monster.y, target.y, ...via.map(point => point.y)) + WORLD_GEOMETRY.pathBoundsPadding,
   };
 }
 
@@ -2497,19 +2518,13 @@ function updateMonsterPath(
   targetRoomId: number | null,
   timestamp: number,
   fallback?: GraphNode,
+  boundsVia: readonly Point[] = [],
+  failureTarget: Point = player,
 ): void {
   if (monster.speed === 0) return;
-  if (monsterPathIsUnreachable(monster)) return;
+  if (monsterPathIsUnreachable(monster, failureTarget)) return;
   const targets = fallback ? [target, fallback] : [target];
-  const stale = monster.pathPursuitRoomId !== targetRoomId || !targets.some(destination =>
-    Math.hypot((monster.pathTargetX ?? Infinity) - destination.x,
-      (monster.pathTargetY ?? Infinity) - destination.y) <= 48);
-  // A moving neighbor does not make a static route obsolete. Keep complete
-  // routes until their destination changes or actual geometry blocks a step.
-  if (!stale && monster.path?.length && !monster.pathPartial) return;
-  if (stale) monster.nextPathRefreshAt = 0;
-  if (timestamp < (monster.nextPathRefreshAt ?? 0)) return;
-  if (timestamp - (monster.lastPathSearchAt ?? -Infinity) < MONSTER_PATH_REFRESH_MS) return;
+  if (!monsterPathSearchIsDue(monster, targetRoomId, targets, timestamp, MONSTER_PATH_REFRESH_MS)) return;
 
   const start = { x: monster.x, y: monster.y };
   // Plan through temporary actors; movement still uses full scenery/player
@@ -2517,19 +2532,24 @@ function updateMonsterPath(
   const walkable = (point: Point): boolean => isMonsterWalkable(monster, point.x, point.y, false, false);
   const footprint = worldPoint(monster, "footprintRadii");
   const key = `${footprint.x},${footprint.y}:${isBoss(monster)}:${monster.spawnSourceId ?? ""}:${targetRoomId}`;
+  if (monsterPathPlanningStats) monsterPathPlanningStats.attempts++;
   let route = sharedMonsterPaths.find(key, start, targets, walkable, timestamp,
     (from, to) => !wallBlocksSegment(from, to, footprint, wallFootprints) && walkableSegment(from, to, walkable));
   if (!route) {
     if (!monsterPathSearchBudget.take(timestamp)) {
-      monster.nextPathRefreshAt = timestamp + 50 + monster.seed % 50;
+      monster.pathSearchRetryAt = timestamp + 50 + monster.seed % 50;
+      monster.nextPathRefreshAt = monster.pathSearchRetryAt;
+      if (monsterPathPlanningStats) monsterPathPlanningStats.budgetDenials++;
       return;
     }
+    if (monsterPathPlanningStats) monsterPathPlanningStats.searches++;
     monster.lastPathSearchAt = timestamp;
     route = chooseReachablePath(start, targets, walkable, WORLD_GEOMETRY.pathGridStep, 1800,
-      destination => monsterPathBounds(monster, destination, fallback), true);
+      destination => monsterPathBounds(monster, destination, fallback ? [fallback, ...boundsVia] : boundsVia), true);
     if (route) sharedMonsterPaths.remember(key, start, targets, route, timestamp);
   }
   const destination = route?.targetIndex === 1 ? fallback! : target;
+  monster.pathSearchRetryAt = undefined;
   monster.path = route?.path ?? [];
   monster.pathPartial = Boolean(route?.partial || route?.targetIndex === 1);
   if (route) monster.blockedWaypoint = undefined;
@@ -2539,7 +2559,7 @@ function updateMonsterPath(
   monster.pathTargetX = destination.x;
   monster.pathTargetY = destination.y;
   monster.nextPathRefreshAt = timestamp + MONSTER_PATH_REFRESH_MS + monster.seed % 250;
-  if (!route || route.partial) rememberUnreachableMonsterPath(monster);
+  if (!route || route.partial) rememberUnreachableMonsterPath(monster, failureTarget);
   else failedMonsterPaths.forget(monster);
 }
 
@@ -2556,7 +2576,8 @@ function attackBlockingScenery(monster: Monster, target: Point, timestamp: numbe
   return true;
 }
 
-function moveMonsterTowards(monster: Monster, target: Point, dt: number, timestamp: number): void {
+function moveMonsterTowards(monster: Monster, target: Point, dt: number, timestamp: number,
+  failureTarget: Point = player): void {
   const detour = continueCrowdDetour(monster, monsterMovementSpeed(monster) * dt, timestamp,
     point => monsterMoveIsClear(monster, point));
   if (detour) {
@@ -2578,7 +2599,7 @@ function moveMonsterTowards(monster: Monster, target: Point, dt: number, timesta
   if (distance <= 10 && monster.path && (monster.pathIndex ?? 0) < monster.path.length - 1 &&
     monsterMoveIsClear(monster, monster.path[(monster.pathIndex ?? 0) + 1]!, false, false)) {
     monster.pathIndex = (monster.pathIndex ?? 0) + 1;
-    moveMonsterTowards(monster, target, dt, timestamp);
+    moveMonsterTowards(monster, target, dt, timestamp, failureTarget);
     return;
   }
 
@@ -2705,7 +2726,7 @@ function moveMonsterTowards(monster: Monster, target: Point, dt: number, timesta
     monster.blockedMoveCount = 0;
     monster.blockedWaypoint = undefined;
   } else {
-    rememberUnreachableMonsterPath(monster);
+    rememberUnreachableMonsterPath(monster, failureTarget);
   }
 }
 
@@ -2857,14 +2878,14 @@ function updateBoss(monster: Monster, dt: number, timestamp: number): boolean | 
   const charging = monster.bossKind === "glm-hunter" &&
     updateGlmCharge(monster, dt, timestamp, stage, sharesPlayerRoom);
   if (charging) return;
-  const approach = monsterApproachPoint(monster);
+  const approach = monsterApproachPoint(monster, timestamp);
   if (monster.bossKind === "glm-hunter") {
-    if (approach || nextRoom) {
+    if (approach !== undefined && (approach || nextRoom)) {
       updateMonsterPath(monster, approach ?? nextRoom!, playerRoom?.id ?? currentRoomId, timestamp, nextRoom);
       moveMonsterTowards(monster, approach ?? nextRoom!, dt, timestamp);
     }
   } else if (!sharesPlayerRoom) {
-    const destination = approach ?? nextRoom;
+    const destination = approach === undefined ? undefined : approach ?? nextRoom;
     if (destination) {
       updateMonsterPath(monster, destination, playerRoom?.id ?? currentRoomId, timestamp, nextRoom);
       moveMonsterTowards(monster, destination, dt, timestamp);
@@ -3017,19 +3038,33 @@ function handleSecurityDoorPursuit(monster: Monster, dt: number, timestamp: numb
   if (!closedSecurityLeaves.rects.length) return false;
   const footprint = worldPoint(monster, "footprintRadii");
   const waypoint = monster.path?.[monster.pathIndex ?? 0];
+  // A bend can put the leaf outside the actor/player bounding box entirely.
+  // Also inspect doors on this actor's corridor and its adjoining rooms.
   const leaves = closedSecurityLeaves.candidates(monster, player, footprint);
+  for (const leaf of closedSecurityLeavesByRoom.get(monster.roomId) ?? []) leaves.add(leaf);
+  for (const leaf of closedSecurityLeavesByLink.get(monster.spawnCorridorId ?? "") ?? []) leaves.add(leaf);
   let blocker: { door: SecurityDoor; leaf: WallRect; distance: number } | undefined;
   for (const leaf of leaves) {
     const door = currentSecurityDoors.get(leaf.securityDoorId!);
-    if (!door || door.destroyed || !securityDoorCanSeal(door, timestamp) ||
-        (!visitedCorridors.has(door.linkId) && !visitedRooms.has(door.roomDoorRoomId ?? -1) &&
-          !visitedRooms.has(door.roomDoorSourceId ?? -1))) continue;
+    if (!door) continue;
+    if (door.destroyed || !securityDoorCanSeal(door, timestamp)) continue;
     const axis = door.side === "E" ? "x" : "y";
     const lateral = axis === "x" ? "y" : "x";
     const midline = axis === "x" ? leaf.x + leaf.width / 2 : leaf.y + leaf.height / 2;
     const actorSide = monster[axis] - midline;
     const playerSide = player[axis] - midline;
-    if (actorSide * playerSide >= 0) continue;
+    const link = currentLinksById.get(door.linkId);
+    const corridorDistance = link && door.roomDoorRoomId === undefined
+      ? corridorDoorDistance(link, door.position, monster, player, monster.roomId, currentRoomId,
+        nextRoomTowardPlayer.get(monster.roomId)) : null;
+    // Unexplored corridors are still solid. Target their doors when they sit on
+    // the route or right beside the stuck monster, not because a distant line
+    // happens to pass through their frame.
+    const known = visitedCorridors.has(door.linkId) || visitedRooms.has(door.roomDoorRoomId ?? -1) ||
+      visitedRooms.has(door.roomDoorSourceId ?? -1);
+    if (!known && corridorDistance === null &&
+        distanceSquared(monster, door.position) > SECURITY_DOOR_RADIUS ** 2) continue;
+    if (actorSide * playerSide >= 0 && corridorDistance === null) continue;
     // Check the full frame when choosing a pursuit target; aim at the leaf below.
     const span = WORLD_GEOMETRY.corridorHalfWidth * 2;
     const edge = door[lateral] - span / 2;
@@ -3045,8 +3080,8 @@ function handleSecurityDoorPursuit(monster: Monster, dt: number, timestamp: numb
     const onApproach = monster[lateral] >= edge && monster[lateral] <= edge + span &&
       Math.abs(actorSide) <= SECURITY_DOOR_RADIUS && Math.abs(playerSide) <= SECURITY_DOOR_RADIUS &&
       Math.abs(player[lateral] - door[lateral]) <= WORLD_GEOMETRY.corridorHalfWidth * 2;
-    if (!crossesLeaf(player) && !(waypoint && crossesLeaf(waypoint)) && !onApproach) continue;
-    const distance = Math.abs(actorSide);
+    if (corridorDistance === null && !crossesLeaf(player) && !(waypoint && crossesLeaf(waypoint)) && !onApproach) continue;
+    const distance = corridorDistance ?? Math.abs(actorSide);
     if (!blocker || distance < blocker.distance) blocker = { door, leaf, distance };
   }
   if (!blocker) return false;
@@ -3080,8 +3115,9 @@ function handleSecurityDoorPursuit(monster: Monster, dt: number, timestamp: numb
     return true;
   }
 
+  const margin = Math.min(span / 2, Math.max(16, footprint[lateral] + 4));
   const edge = { ...monster, [axis]: face + nearSide * 2,
-    [lateral]: Math.max(leaf[lateral] + 16, Math.min(monster[lateral], leaf[lateral] + span - 16)) };
+    [lateral]: Math.max(leaf[lateral] + margin, Math.min(monster[lateral], leaf[lateral] + span - margin)) };
   if (monster.attackPattern === "melee" && distanceSquared(monster, edge) <= monsterMeleeRange(monster) ** 2 &&
       !wallBlocksSegment(monster, edge, { x: 1, y: 1 }, wallFootprints)) {
     if (monsterAttackIsReady(monster, timestamp)) bashSecurityDoor(monster, door, timestamp);
@@ -3089,9 +3125,24 @@ function handleSecurityDoorPursuit(monster: Monster, dt: number, timestamp: numb
   }
   if (monster.speed === 0) return true;
 
-  // Follow the near face using local movement only. Crowded monsters wait,
-  // rather than kicking off more searches or trying to cross the closed leaf.
-  const approach = { ...edge, [axis]: face + nearSide * (footprint[axis] + 4) };
+  // Route around corridor bends to the near face. A straight local step here
+  // would run into the wall at the corner, while routing to the player would
+  // repeatedly search across the closed leaf.
+  const approach = { ...edge, [axis]: face + nearSide * (footprint[axis] + 4),
+    [lateral]: Math.abs(monster[lateral] - door[lateral]) > span ? leaf[lateral] + span / 2 : edge[lateral] };
+  const directGeometryClear = !wallBlocksSegment(monster, approach, footprint, wallFootprints) &&
+    walkableSegment(monster, approach, point => isGeometryWalkable(point.x, point.y, footprint));
+  if (!directGeometryClear) {
+    // Let the normal target-staleness and failure backoff handle a moving
+    // approach point; forcing a retry here defeated both throttles.
+    updateMonsterPath(monster, approach, currentRoomId, timestamp, undefined,
+      currentLinksById.get(door.linkId)?.points, approach);
+    moveMonsterTowards(monster, approach, dt, timestamp, approach);
+    return true;
+  }
+
+  // Crowded monsters wait at the door instead of repeatedly searching for a
+  // route around one another.
   const distance = Math.hypot(approach.x - monster.x, approach.y - monster.y);
   const step = Math.min(distance, monsterMovementSpeed(monster) * dt);
   if (reach > 0 && step > 0) {
@@ -3354,8 +3405,9 @@ function runGameTick(timestamp: number): void {
       continue;
     }
 
-    const approach = monsterApproachPoint(monster);
-    const targetPoint = approach ?? player;
+    const approach = monsterApproachPoint(monster, timestamp);
+    const targetPoint = approach === undefined && monster.pathTargetX !== undefined && monster.pathTargetY !== undefined
+      ? { x: monster.pathTargetX, y: monster.pathTargetY } : approach ?? player;
     const nextRoom = nextRoomId !== undefined && monster.roomId !== currentRoomId
       ? currentRoomsById.get(nextRoomId) : undefined;
 
@@ -3368,13 +3420,7 @@ function runGameTick(timestamp: number): void {
     let aimPoint = monster.attackPattern !== "melee" && playerDistance <= monsterEngagementRange(monster)
       ? visiblePlayerAimPoint(monsterCenter) : null;
     if (!aimPoint) {
-      const pathStale =
-        monster.pathPursuitRoomId !== currentRoomId ||
-        ![targetPoint, ...(nextRoom ? [nextRoom] : [])].some(destination =>
-          Math.hypot((monster.pathTargetX ?? Infinity) - destination.x,
-            (monster.pathTargetY ?? Infinity) - destination.y) <= 48);
-      if (pathStale) monster.nextPathRefreshAt = 0;
-      updateMonsterPath(monster, targetPoint, currentRoomId, timestamp, nextRoom);
+      if (approach !== undefined) updateMonsterPath(monster, targetPoint, currentRoomId, timestamp, nextRoom);
       moveMonsterTowards(monster, targetPoint, dt, timestamp);
       monsterCenter = actorCollisionCenter(
         monster,
@@ -4099,6 +4145,10 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
     scenery: () => Array<Pick<Decoration, "id" | "definitionId" | "corridorId" | "x" | "y" | "roomId" | "destructible" | "destroyed" | "roomAmbush">>;
     securityDoors: () => SecurityDoor[];
     lastMonsterPathSearchAt: (id: string) => number | undefined;
+    resetMonsterPathPlanningStats: () => void;
+    monsterPathPlanningStats: () => MonsterPathPlanningStats | null;
+    discoveredCorridors: () => string[];
+    closedSecurityDoors: () => string[];
     layout: () => DungeonLayout | null;
     destroyScenery: (id: string) => void;
     setPlayerInvulnerable: (enabled: boolean) => void;
@@ -4119,6 +4169,7 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
     primeSpawnerSpawn: () => Pick<Monster, "id" | "x" | "y"> | null;
     primeMinibossSceneryBlock: () => { monster: Monster; blocker: Decoration } | null;
     primeDoorwayCrowd: () => Monster[];
+    placeCorridorMonster: (id: string, position: Point, linkId: string) => void;
     setMonsterAggroRadius: (radius: number | null) => void;
     primeMonsterAttackAnimation: () => number;
     gameTickAt: () => number | null;
@@ -4161,7 +4212,38 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
   scenery: () => currentDecorations.map(({ id, definitionId, corridorId, x, y, roomId, destructible, destroyed, roomAmbush }) =>
     ({ id, definitionId, corridorId, x, y, roomId, destructible, destroyed, roomAmbush })),
   securityDoors: () => structuredClone([...currentSecurityDoors.values()]),
+  placeCorridorMonster(id, position, linkId): void {
+    const monster = currentMonsters.find(item => item.id === id);
+    const link = currentLinksById.get(linkId);
+    if (!monster || !link) return;
+    moveMonsterTo(monster, position);
+    monster.roomId = link.source.id;
+    monster.spawnCorridorId = linkId;
+    monster.active = true;
+    monster.dead = false;
+    monster.hp = monster.maxHp;
+    monster.attackWarmupUntil = undefined;
+    monster.path = [];
+    monster.pathPartial = false;
+    monster.pathIndex = 0;
+    monster.pathPursuitRoomId = undefined;
+    monster.pathTargetRoomId = undefined;
+    monster.pathTargetX = undefined;
+    monster.pathTargetY = undefined;
+    monster.blockedWaypoint = undefined;
+    monster.blockedMoveCount = 0;
+    monster.nextPathRefreshAt = 0;
+    monster.pathSearchRetryAt = undefined;
+    monster.lastPathSearchAt = undefined;
+    failedMonsterPaths.forget(monster);
+  },
   lastMonsterPathSearchAt: id => currentMonsters.find(monster => monster.id === id)?.lastPathSearchAt,
+  resetMonsterPathPlanningStats(): void {
+    monsterPathPlanningStats = { attempts: 0, searches: 0, budgetDenials: 0, approachScans: 0 };
+  },
+  monsterPathPlanningStats: () => monsterPathPlanningStats ? { ...monsterPathPlanningStats } : null,
+  discoveredCorridors: () => [...visitedCorridors],
+  closedSecurityDoors: () => closedSecurityLeaves.rects.map(leaf => leaf.securityDoorId!),
   layout: () => structuredClone(currentLayout),
   destroyScenery(id): void {
     const item = currentDecorations.find(item => item.id === id);
@@ -4246,6 +4328,7 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
       x: blocker.x, y: blocker.y, roomId: currentRoomId, spawnRoomId: currentRoomId,
       active: true, hp: monster.maxHp, path: [], pathIndex: 0, blockedWaypoint: undefined,
       attackWarmupUntil: 0, lastAttackAt: -Infinity, lastPathSearchAt: -Infinity, nextPathRefreshAt: 0,
+      pathSearchRetryAt: undefined,
     });
     failedMonsterPaths.forget(monster);
     monsterFootprintIndex.update(monster);
@@ -4262,6 +4345,7 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
       y: room.y + (Math.floor(index / 6) - 1.5) * 50,
       active: true, roomId: room.id, spawnRoomId: room.id, attackWarmupUntil: 0,
       path: [], pathPartial: false, pathIndex: 0, nextPathRefreshAt: 0, lastPathSearchAt: -Infinity,
+      pathSearchRetryAt: undefined,
     }));
     currentMonsters.push(...crowd);
     for (const monster of crowd) monsterFootprintIndex.update(monster);
@@ -4691,6 +4775,7 @@ function renderGraph(
   currentAuthoredRooms = authoredRooms;
   currentGraph = graph;
   currentLayout = layout;
+  currentLinksById = new Map(layout.links.map(link => [link.id, link]));
   floorGeometry = new FloorGeometry(layout);
   currentCorridorJunctions = corridorJunctions(layout.links);
   currentRoomsById = new Map(layout.nodes.map(room => [room.id, room]));
@@ -4959,6 +5044,21 @@ async function loadRenderer(): Promise<void> {
     wallFootprints = new WallRectIndex(footprints);
     wallProjectileHitboxes = new WallRectIndex(wallHitboxes(footprints));
     closedSecurityLeaves = new WallRectIndex(doors.filter(door => door.securityDoorId));
+    closedSecurityLeavesByRoom = new Map();
+    closedSecurityLeavesByLink = new Map();
+    for (const leaf of closedSecurityLeaves.rects) {
+      const door = currentSecurityDoors.get(leaf.securityDoorId!);
+      const link = door && currentLinksById.get(door.linkId);
+      if (!link) continue;
+      const byLink = closedSecurityLeavesByLink.get(link.id) ?? [];
+      byLink.push(leaf);
+      closedSecurityLeavesByLink.set(link.id, byLink);
+      for (const roomId of new Set([link.source.id, link.target.id])) {
+        const byRoom = closedSecurityLeavesByRoom.get(roomId) ?? [];
+        byRoom.push(leaf);
+        closedSecurityLeavesByRoom.set(roomId, byRoom);
+      }
+    }
     sharedMonsterPaths.clear();
     for (const monster of currentMonsters) {
       failedMonsterPaths.forget(monster);

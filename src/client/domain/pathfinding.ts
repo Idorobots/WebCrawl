@@ -172,6 +172,40 @@ export class SharedPathCache {
   }
 }
 
+/** A planned target only makes a route stale once a search has actually produced one.
+ * Treating "no plan yet" as stale defeats the search backoff and retries every tick. */
+export function pathTargetChanged(
+  plannedRoomId: number | null | undefined,
+  plannedTarget: Point | undefined,
+  targetRoomId: number | null,
+  destinations: readonly Point[],
+  tolerance = 48,
+): boolean {
+  if (plannedRoomId !== undefined && plannedRoomId !== targetRoomId) return true;
+  if (!plannedTarget) return false;
+  return !destinations.some(destination =>
+    Math.hypot(plannedTarget.x - destination.x, plannedTarget.y - destination.y) <= tolerance);
+}
+
+/** Target changes can invalidate a route, but cannot bypass a denied-search retry. */
+export function monsterPathSearchIsDue(
+  monster: Pick<Monster, "path" | "pathPartial" | "pathPursuitRoomId" | "pathTargetX" | "pathTargetY" |
+    "nextPathRefreshAt" | "pathSearchRetryAt" | "lastPathSearchAt">,
+  targetRoomId: number | null,
+  destinations: readonly Point[],
+  timestamp: number,
+  refreshMs: number,
+): boolean {
+  if (timestamp < (monster.pathSearchRetryAt ?? 0) ||
+      timestamp - (monster.lastPathSearchAt ?? -Infinity) < refreshMs) return false;
+  const planned = monster.pathTargetX === undefined || monster.pathTargetY === undefined
+    ? undefined : { x: monster.pathTargetX, y: monster.pathTargetY };
+  const stale = pathTargetChanged(monster.pathPursuitRoomId, planned, targetRoomId, destinations);
+  // Moving neighbors do not invalidate complete static routes.
+  if (!stale && monster.path?.length && !monster.pathPartial) return false;
+  return stale || timestamp >= (monster.nextPathRefreshAt ?? 0);
+}
+
 export function revealedRoomPath(
   layout: DungeonLayout | null,
   visitedRooms: ReadonlySet<number>,

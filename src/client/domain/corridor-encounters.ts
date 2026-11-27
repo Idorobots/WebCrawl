@@ -1,6 +1,7 @@
 import { ASSETS } from "../config";
 import type { Decoration, DungeonLayout, LayoutLink, ObstacleState, Point } from "../types";
 import { corridorJunctions } from "./corridor-junctions";
+import { pointInCorridor, pointInRoomFloor } from "./geometry";
 import { stableHash } from "./hash";
 import { WORLD_GEOMETRY } from "./world-specs";
 
@@ -43,6 +44,47 @@ export function approachRoomSecurityDoor(door: SecurityDoor, player: Point, now:
 
 export function securityDoorCanSeal(door: SecurityDoor, now: number): boolean {
   return door.roomDoorRoomId === undefined || (door.roomDoorOpened === true && now >= (door.armedAt ?? 0));
+}
+
+/** Distance along a bent corridor to a door between the actor and its destination.
+ * The straight actor-to-player segment need not intersect the door at a corner. */
+export function corridorDoorDistance(
+  link: LayoutLink, door: Point, actor: Point, player: Point,
+  actorRoomId: number, playerRoomId: number | null, nextRoomId?: number,
+): number | null {
+  if (link.direct) return null;
+  const runs = corridorRuns(link);
+  const progress = (point: Point): number => {
+    let traveled = 0;
+    let nearest = Infinity;
+    let result = 0;
+    for (const { start, end, length } of runs) {
+      const fraction = Math.max(0, Math.min(1, length
+        ? ((point.x - start.x) * (end.x - start.x) + (point.y - start.y) * (end.y - start.y)) / length ** 2
+        : 0));
+      const x = start.x + fraction * (end.x - start.x);
+      const y = start.y + fraction * (end.y - start.y);
+      const distance = (point.x - x) ** 2 + (point.y - y) ** 2;
+      if (distance < nearest) { nearest = distance; result = traveled + fraction * length; }
+      traveled += length;
+    }
+    return result;
+  };
+  const length = runs.reduce((sum, run) => sum + run.length, 0);
+  const actorInCorridor = pointInCorridor(actor.x, actor.y, link);
+  const actorAtSource = actorRoomId === link.source.id && pointInRoomFloor(actor.x, actor.y, link.source);
+  const actorAtTarget = actorRoomId === link.target.id && pointInRoomFloor(actor.x, actor.y, link.target);
+  if (!actorInCorridor && !actorAtSource && !actorAtTarget) return null;
+  const from = actorInCorridor ? progress(actor) : actorAtSource ? 0 : length;
+  let to: number;
+  if (pointInCorridor(player.x, player.y, link)) to = progress(player);
+  else if (playerRoomId === link.source.id && pointInRoomFloor(player.x, player.y, link.source)) to = 0;
+  else if (playerRoomId === link.target.id && pointInRoomFloor(player.x, player.y, link.target)) to = length;
+  else if (actorRoomId === link.source.id && nextRoomId === link.target.id) to = length;
+  else if (actorRoomId === link.target.id && nextRoomId === link.source.id) to = 0;
+  else return null;
+  const at = progress(door);
+  return (from < at && at < to || to < at && at < from) ? Math.abs(at - from) : null;
 }
 
 export function corridorRuns(link: LayoutLink): { start: Point; end: Point; length: number }[] {
