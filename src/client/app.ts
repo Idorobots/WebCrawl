@@ -59,6 +59,7 @@ import {
   monsterWithinAggroRange,
   projectileHitsCircle,
   projectileHitsDecoration,
+  revealedHomingTargets,
   sceneryBlocksProjectiles,
   steerDashDirection,
   steerPlayerBullet,
@@ -3163,10 +3164,13 @@ function updateBullets(dt: number): void {
   if (!bullets.length) return;
 
   const survivors = [];
+  // Share one discovery-filtered list across this tick's player projectiles.
+  const homingTargets = playerState.aimAid > 0 && bullets.some(bullet => bullet.owner === "player")
+    ? revealedHomingTargets(currentMonsters, floorGeometry, visitedRooms, visitedCorridors) : [];
 
   for (const bullet of bullets) {
     if (bullet.owner === "player" && playerState.aimAid > 0) {
-      steerPlayerBullet(bullet, currentMonsters, playerState.aimAid, dt);
+      steerPlayerBullet(bullet, homingTargets, playerState.aimAid, dt);
     }
     const stepX = bullet.vx * dt;
     const stepY = bullet.vy * dt;
@@ -4136,6 +4140,7 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
     shoot: (target?: Point) => boolean;
     hitMonster: (id: string, damage: number) => void;
     monsters: () => Array<Pick<Monster, "id" | "kind" | "x" | "y" | "roomId" | "spawnCorridorId" | "active" | "dead" | "hp" | "maxHp" | "speed" | "miniboss" | "bossKind" | "slowRemainingMs" | "stunRemainingMs">>;
+    bullets: () => Array<Pick<Bullet, "id" | "owner" | "x" | "y" | "vx" | "vy" | "traveled">>;
     scenery: () => Array<Pick<Decoration, "id" | "definitionId" | "corridorId" | "x" | "y" | "roomId" | "destructible" | "destroyed" | "roomAmbush">>;
     securityDoors: () => SecurityDoor[];
     lastMonsterPathSearchAt: (id: string) => number | undefined;
@@ -4204,6 +4209,7 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
   },
   monsters: () => currentMonsters.map(({ id, kind, x, y, roomId, spawnCorridorId, active, dead, hp, maxHp, speed, miniboss, bossKind, slowRemainingMs, stunRemainingMs }) =>
     ({ id, kind, x, y, roomId, spawnCorridorId, active, dead, hp, maxHp, speed, miniboss, bossKind, slowRemainingMs, stunRemainingMs })),
+  bullets: () => bullets.map(({ id, owner, x, y, vx, vy, traveled }) => ({ id, owner, x, y, vx, vy, traveled })),
   scenery: () => currentDecorations.map(({ id, definitionId, corridorId, x, y, roomId, destructible, destroyed, roomAmbush }) =>
     ({ id, definitionId, corridorId, x, y, roomId, destructible, destroyed, roomAmbush })),
   securityDoors: () => structuredClone([...currentSecurityDoors.values()]),

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { artDebugLevel } from "../../src/client/domain/authored-rooms";
-import { energyDashPower, steerPlayerBullet } from "../../src/client/domain/combat";
+import { energyDashPower, revealedHomingTargets, steerPlayerBullet } from "../../src/client/domain/combat";
+import { FloorGeometry } from "../../src/client/domain/floor-geometry";
+import { minimapVisibilityForPlayer } from "../../src/client/render/minimap";
 import {
   bossLootDrops, bossSpecForRoom, buildInteractiveObjects, lootKindForSeed,
   monsterLootDropKindForSeed, monsterLootKindForSeed, rewardPedestalForRoom, roomRewardLoot, sceneryDropKindForSeed,
@@ -15,7 +17,7 @@ import { buildWallFootprints, WallRectIndex } from "../../src/client/domain/wall
 import { stableHash } from "../../src/client/domain/hash";
 import { DEFAULT_WEAPON, projectilesForWeapon, weaponForKind } from "../../src/client/domain/weapons";
 import { LOOT_DEFINITIONS } from "../../src/client/domain/world-specs";
-import type { Bullet, GraphNode } from "../../src/client/types";
+import type { Bullet, DungeonLayout, GraphNode, Monster } from "../../src/client/types";
 
 const room: GraphNode = {
   ...artDebugLevel().layout.nodes[0]!, tag: "article", isRoot: false, width: 512, height: 512,
@@ -201,6 +203,73 @@ describe("bullet aim aid", () => {
     for (let index = 0; index < 10; index++) steerPlayerBullet(split, targets, 0.2, 0.01);
     expect(split.vx).toBeCloseTo(once.vx);
     expect(split.vy).toBeCloseTo(once.vy);
+  });
+
+  const exploredRoom = { ...room, id: 1, x: 0, y: 0, width: 256, height: 256 };
+  const hiddenRoom = { ...room, id: 2, x: 640, y: 0, width: 256, height: 256 };
+  const homingLayout: DungeonLayout = {
+    nodes: [exploredRoom, hiddenRoom], hiddenCount: 0,
+    links: [{ id: "hall", source: exploredRoom, target: hiddenRoom, direction: "E", ownerRoomId: 1,
+      width: 128, points: [{ x: 128, y: 0 }, { x: 512, y: 0 }] }],
+  };
+  const floor = new FloorGeometry(homingLayout);
+  const target = (id: string, x: number, y: number): Monster => ({
+    ...bossSpecForRoom({ ...room, tag: "script", isBossArena: true }, 1),
+    id, x, y, active: true, dead: false, roomId: 1, spawnRoomId: 1,
+  });
+
+  it.each([{}, { map_expansion: 1 }, { map_expansion: 1, map_radar: 1 }])(
+    "ignores a closer unrevealed target regardless of minimap power-ups %j", powerups => {
+      const rooms = new Set([1]);
+      const mapped = minimapVisibilityForPlayer(homingLayout, rooms, powerups);
+      expect(mapped.room(hiddenRoom, rooms)).toBe(Boolean(powerups.map_expansion));
+      const hidden = target("hidden", 620, 30);
+      const visible = target("visible", 0, -80);
+      const eligible = revealedHomingTargets([hidden, visible], floor, rooms, new Set());
+      expect(eligible).toEqual([visible]);
+      const shot = { ...bullet(), x: 480 };
+      steerPlayerBullet(shot, eligible, 0.2, 0.1);
+      expect(shot.vy).toBeLessThan(0);
+      expect(rooms).toEqual(new Set([1]));
+    });
+
+  it("flies straight when all targets are hidden, then homes after the room is actually revealed", () => {
+    const rooms = new Set([1]);
+    const hidden = target("hidden", 640, 80);
+    const shot = bullet();
+    steerPlayerBullet(shot, revealedHomingTargets([hidden], floor, rooms, new Set()), 0.2, 0.1);
+    expect(shot).toEqual(bullet());
+    rooms.add(2);
+    steerPlayerBullet(shot, revealedHomingTargets([hidden], floor, rooms, new Set()), 0.2, 0.1);
+    expect(shot.vy).toBeGreaterThan(0);
+  });
+
+  it("uses current floor ownership when a monster moves between a hidden room and explored corridor", () => {
+    const rooms = new Set([1]);
+    const corridors = new Set(["hall"]);
+    const monster = target("walker", hiddenRoom.x, hiddenRoom.y);
+    // Its stale room metadata points to a revealed room, but it is hidden now.
+    expect(revealedHomingTargets([monster], floor, rooms, corridors)).toEqual([]);
+    Object.assign(monster, { x: 320, roomId: 2, spawnRoomId: 2, spawnCorridorId: "unexplored" });
+    expect(revealedHomingTargets([monster], floor, rooms, corridors)).toEqual([monster]);
+    corridors.clear();
+    expect(revealedHomingTargets([monster], floor, rooms, corridors)).toEqual([]);
+    expect(revealedHomingTargets([monster], null, rooms, corridors)).toEqual([]);
+  });
+
+  it("excludes inactive and dead targets even when their floor is revealed", () => {
+    const living = target("living", 0, 0);
+    const dead = { ...living, id: "dead", dead: true };
+    const sleeping = { ...living, id: "sleeping", active: false };
+    expect(revealedHomingTargets([dead, sleeping, living], floor, new Set([1]), new Set())).toEqual([living]);
+  });
+
+  it("does not expose an unrevealed room through overlapping discovered corridor floor", () => {
+    const rooms = new Set([1]);
+    const monster = target("doorway", 512, 0);
+    expect(revealedHomingTargets([monster], floor, rooms, new Set(["hall"]))).toEqual([]);
+    rooms.add(2);
+    expect(revealedHomingTargets([monster], floor, rooms, new Set(["hall"]))).toEqual([monster]);
   });
 });
 

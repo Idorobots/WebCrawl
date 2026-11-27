@@ -187,6 +187,8 @@ describe("corridor render planning", () => {
       const to = { x: outerPoint.x, y: -Math.sign(outerPoint.y) * SEGMENT_SIZE };
       expect(layout.links.some(link => pointInCorridor(outerPoint.x, outerPoint.y, link))).toBe(false);
       expect(floors.contains(outerPoint)).toBe(true);
+      expect(floors.isRevealed(outerPoint, new Set(), new Set())).toBe(false);
+      expect(floors.isRevealed(outerPoint, new Set(), new Set(layout.links.map(link => link.id)))).toBe(true);
 
       const footprints = [PLAYER_SPEC.footprintRadii, worldPoint(REGULAR_MONSTER_DEFINITIONS["melee-heavy"], "footprintRadii")];
       for (const footprint of footprints) {

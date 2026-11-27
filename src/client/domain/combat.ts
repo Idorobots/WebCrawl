@@ -1,5 +1,6 @@
 import type { Bullet, Decoration, EllipseRadii, Monster, MonsterAttackPattern, Point } from "../types";
 import { ellipseRadii, ellipsesOverlap, sweptEllipsesOverlap } from "./geometry";
+import type { FloorGeometry } from "./floor-geometry";
 import { worldPoint } from "./object-geometry";
 import { DEFAULT_WEAPON } from "./weapons";
 import {
@@ -141,6 +142,13 @@ export function steerDashDirection(direction: Point, from: Point, target: Point,
   const delta = Math.atan2(Math.sin(targetAngle - currentAngle), Math.cos(targetAngle - currentAngle));
   const angle = currentAngle + Math.max(-maxTurn, Math.min(maxTurn, delta));
   return { x: Math.cos(angle), y: Math.sin(angle) };
+}
+
+/** Minimap knowledge and stale spawn/room metadata must not expose homing targets. */
+export function revealedHomingTargets(monsters: readonly Monster[], floor: FloorGeometry | null,
+  rooms: ReadonlySet<number>, corridors: ReadonlySet<string>): Monster[] {
+  return floor ? monsters.filter(monster => monster.active && !monster.dead &&
+    floor.isRevealed(monster, rooms, corridors)) : [];
 }
 
 /** Frame-rate-independent homing: faster bullets resist steering regardless

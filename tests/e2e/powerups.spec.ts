@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { POWERUP_DEFINITIONS, POWERUP_KINDS, type PlayerState } from "../../src/client/domain/powerups";
-import type { Decoration, LootItem, Monster, Point, PowerupKind, WeaponKind } from "../../src/client/types";
+import type { Bullet, Decoration, DungeonLayout, LootItem, Monster, Point, PowerupKind, WeaponKind } from "../../src/client/types";
+import { LIGHT_DETAIL_STORAGE_KEY } from "../../src/client/render/light-detail";
 
 test.setTimeout(90_000);
 
@@ -23,13 +24,19 @@ interface TestWindow extends Window {
     setPlayerInvulnerable(enabled: boolean): void;
     equipWeapon(kind: WeaponKind, ammo: number): void;
     setWeaponAmmo(ammo: number): void;
-    shoot(): boolean;
+    shoot(target?: Point): boolean;
+    bullets(): Array<Pick<Bullet, "id" | "owner" | "x" | "y" | "vx" | "vy" | "traveled">>;
+    layout(): DungeonLayout;
+    discoveredRooms(): number[];
+    setMonsterAggroRadius(radius: number): void;
+    placeCorridorMonster(id: string, position: Point, linkId: string): Monster | undefined;
     hitMonster(id: string, damage: number): void;
     monsters(): Array<Pick<Monster, "id" | "x" | "y" | "roomId" | "active" | "dead" | "hp" | "maxHp" | "speed" | "miniboss" | "bossKind" | "slowRemainingMs" | "stunRemainingMs">>;
     scenery(): Array<Pick<Decoration, "id" | "x" | "y" | "roomId" | "destructible" | "destroyed">>;
     destroyScenery(id: string): void;
   };
   __webcrawlScene: import("phaser").Scene;
+  __homingSample?: { initial: Point; velocity?: Point; blocked?: boolean };
 }
 
 async function signIn(page: Page): Promise<void> {
@@ -102,6 +109,76 @@ test("composes map expansion, radar and RAG without visiting rooms or waking ene
   await expect.poll(async () => Number(await map.getAttribute("data-pickups"))).toBeGreaterThan(0);
   await expect(game).toHaveAttribute("data-visited-rooms", explored!);
   await expect(game).toHaveAttribute("data-active-monsters", active!);
+});
+
+test("curving bullets ignore mapped-only enemies until their room is actually revealed", async ({ page }) => {
+  await page.addInitScript(key => localStorage.setItem(key, "none"), LIGHT_DETAIL_STORAGE_KEY);
+  await startGame(page);
+  await stackPowerup(page, "shot_aim", 1);
+  const setup = await page.evaluate(() => {
+    const api = (window as unknown as TestWindow).__webcrawlTest;
+    api.setPlayerInvulnerable(true);
+    api.setMonsterAggroRadius(0);
+    const layout = api.layout();
+    const rooms = api.discoveredRooms();
+    const link = layout.links.find(link => rooms.includes(link.source.id) && !rooms.includes(link.target.id));
+    const template = api.monsters().find(monster => !monster.bossKind);
+    if (!link || !template) throw new Error("Expected an adjacent unrevealed room and a navigation actor");
+    api.defeatAllMonsters();
+    const monster = api.placeCorridorMonster(template.id, link.target, link.id)!;
+    // Keep one active target in a hidden room with deliberately stale location
+    // metadata, as can happen when an already-awake walker moves across rooms.
+    Object.assign(monster, { roomId: link.source.id, spawnRoomId: link.source.id, spawnCorridorId: undefined,
+      stunRemainingMs: 1_000_000, hp: 1000, maxHp: 1000 });
+    const game = document.querySelector<HTMLElement>("#gameCanvas")!;
+    return { room: link.target, player: { x: Number(game.dataset.playerX), y: Number(game.dataset.playerY) } };
+  });
+  const sampleShot = async () => {
+    await expect.poll(() => page.evaluate(({ room, player }) => {
+      const target = window as unknown as TestWindow;
+      const api = target.__webcrawlTest;
+      const previous = new Set(api.bullets().map(bullet => bullet.id));
+      // Fire across, rather than toward, the target so unwanted homing is measurable.
+      const aim = { x: player.x - (room.y - player.y), y: player.y + (room.x - player.x) };
+      if (!api.shoot(aim)) return false;
+      const shot = api.bullets().find(bullet => bullet.owner === "player" && !previous.has(bullet.id))!;
+      target.__homingSample = { initial: { x: shot.vx, y: shot.vy } };
+      const sample = () => {
+        const current = api.bullets().find(bullet => bullet.id === shot.id);
+        if (current && current.traveled === 0) return;
+        if (current) target.__homingSample!.velocity = { x: current.vx, y: current.vy };
+        else target.__homingSample!.blocked = true;
+        target.__webcrawlScene.events.off("postupdate", sample);
+      };
+      target.__webcrawlScene.events.on("postupdate", sample);
+      return true;
+    }, setup)).toBe(true);
+    await expect.poll(() => page.evaluate(() => {
+      const sample = (window as unknown as TestWindow).__homingSample;
+      return Boolean(sample?.velocity || sample?.blocked);
+    })).toBe(true);
+    const sample = await page.evaluate(() => (window as unknown as TestWindow).__homingSample!);
+    expect(sample.blocked).not.toBe(true);
+    return Math.hypot(sample.velocity!.x - sample.initial.x, sample.velocity!.y - sample.initial.y);
+  };
+  for (const powerup of [null, "map_expansion", "map_radar"] as const) {
+    if (powerup) await stackPowerup(page, powerup, 1);
+    if (powerup === "map_expansion") {
+      await expect.poll(async () => Number(await page.locator("#sideMinimapCanvas").getAttribute("data-mapped-rooms")))
+        .toBeGreaterThan((await page.evaluate(() => (window as unknown as TestWindow).__webcrawlTest.discoveredRooms())).length);
+    }
+    expect(await page.evaluate(id => (window as unknown as TestWindow).__webcrawlTest.discoveredRooms().includes(id), setup.room.id))
+      .toBe(false);
+    expect(await sampleShot()).toBeCloseTo(0, 8);
+  }
+  await page.evaluate(({ room, player }) => {
+    const api = (window as unknown as TestWindow).__webcrawlTest;
+    api.teleportPlayerTo(room.x + 80, room.y);
+    api.teleportPlayerTo(player.x, player.y);
+  }, setup);
+  expect(await page.evaluate(id => (window as unknown as TestWindow).__webcrawlTest.discoveredRooms().includes(id), setup.room.id))
+    .toBe(true);
+  expect(await sampleShot()).toBeGreaterThan(0.001);
 });
 
 test("reveals every portal on the minimap once the floor is cleared, without map power-ups", async ({ page }) => {
