@@ -44,7 +44,7 @@ import {
   type LootDefinition,
 } from "../domain/world-specs";
 import { buildWallFootprints, closedDoorFootprint, securityDoorLeafFootprint, wallHitboxes, type WallRect } from "../domain/wall-collision";
-import { isSecurityDoor, type SecurityDoor } from "../domain/corridor-encounters";
+import { isSecurityDoor, securityDoorCanOpen, type SecurityDoor } from "../domain/corridor-encounters";
 import { WEAPON_COLORS } from "../domain/weapons";
 import { POWERUP_DEFINITIONS } from "../domain/powerups";
 import { monsterMovementSpeed, monsterStatusTint, STUN_TINT } from "../domain/monster-status";
@@ -1717,8 +1717,7 @@ export class PhaserRenderer {
       entry.locked = locked;
       if (locked && entry.open) this.playOneShot("sfx-door-close");
     }
-    this.transitionDoor(entry, known && !locked &&
-      (security.model.roomDoorRoomId === undefined || security.model.roomDoorOpened === true), true);
+    this.transitionDoor(entry, known && !locked && securityDoorCanOpen(security.model, this.visited), true);
   }
 
   private updateDoors(animate: boolean): void {
@@ -1731,7 +1730,7 @@ export class PhaserRenderer {
         this.syncSecurityDoorHealthBar(entry.security, known);
         const destroyed = entry.security.model.hp <= 0;
         this.transitionDoor(entry, destroyed || (known && !entry.locked &&
-          (entry.security.model.roomDoorRoomId === undefined || entry.security.model.roomDoorOpened === true)), animate && known);
+          securityDoorCanOpen(entry.security.model, this.visited)), animate && known);
         continue;
       }
       const link = this.layout.links.find(link => {

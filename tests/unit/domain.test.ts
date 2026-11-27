@@ -74,7 +74,7 @@ import {
 import { coalesceLeaves, contentPagesForRoom, domToGraph } from "../../src/client/domain/graph";
 import { ARENA_ENTRANCE_KEEP_OUT_DISTANCE } from "../../src/client/domain/arena-entrances";
 import { approachRoomSecurityDoor, buildSecurityDoors, CORRIDOR_ENCOUNTER_CLEARANCE,
-  ROOM_SECURITY_DOOR_ARM_DELAY_MS, securityDoorCanSeal, SECURITY_DOOR_MAX_HP } from "../../src/client/domain/corridor-encounters";
+  ROOM_SECURITY_DOOR_ARM_DELAY_MS, securityDoorCanOpen, securityDoorCanSeal, SECURITY_DOOR_MAX_HP } from "../../src/client/domain/corridor-encounters";
 import { stableHash } from "../../src/client/domain/hash";
 import { worldPoint } from "../../src/client/domain/object-geometry";
 import { corridorEndpoints, corridorIntersectsRoom, corridorLength, doorCapacity, doorPositionForSlot, layoutOrthogonal } from "../../src/client/domain/layout";
@@ -1764,10 +1764,19 @@ describe("deterministic room contents", () => {
     expect(doors.every(door => door.roomDoorRoomId !== undefined && door.roomDoorRoomId !== 1 &&
       door.roomDoorOpened === false && door.roomDoorSourceId === root.id)).toBe(true);
     const door = doors[0]!;
-    expect(approachRoomSecurityDoor(door, { x: door.x + 3 * s, y: door.y }, 1000)).toBe(false);
+    const revealedRooms = new Set([root.id]);
+    // A nearby unopened destination must not open or start its arming timer,
+    // even though the source room (and therefore the door) is already visible.
+    expect(approachRoomSecurityDoor(door, door.position, 1000, revealedRooms)).toBe(false);
+    expect(door).toMatchObject({ roomDoorOpened: false, armedAt: undefined });
+    expect(securityDoorCanOpen(door, revealedRooms)).toBe(false);
+    expect(securityDoorCanOpen({ ...door, roomDoorOpened: true }, revealedRooms)).toBe(false);
+    revealedRooms.add(door.roomDoorRoomId!);
+    expect(approachRoomSecurityDoor(door, { x: door.x + 3 * s, y: door.y }, 1000, revealedRooms)).toBe(false);
     expect(securityDoorCanSeal(door, 1000)).toBe(false);
-    expect(approachRoomSecurityDoor(door, { x: door.x + s, y: door.y }, 1000)).toBe(true);
-    expect(approachRoomSecurityDoor(door, door.position, 1001)).toBe(false);
+    expect(approachRoomSecurityDoor(door, { x: door.x + s, y: door.y }, 1000, revealedRooms)).toBe(true);
+    expect(securityDoorCanOpen(door, revealedRooms)).toBe(true);
+    expect(approachRoomSecurityDoor(door, door.position, 1001, revealedRooms)).toBe(false);
     expect(securityDoorCanSeal(door, 1000 + ROOM_SECURITY_DOOR_ARM_DELAY_MS - 1)).toBe(false);
     expect(securityDoorCanSeal(door, 1000 + ROOM_SECURITY_DOOR_ARM_DELAY_MS)).toBe(true);
     expect(buildSecurityDoors(layout, new Map([[door.id, {

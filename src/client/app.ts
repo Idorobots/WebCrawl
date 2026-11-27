@@ -3023,7 +3023,7 @@ function updateSecurityDoors(): void {
     const known = visitedCorridors.has(door.linkId) || (door.roomDoorRoomId !== undefined &&
       (visitedRooms.has(door.roomDoorRoomId) || visitedRooms.has(door.roomDoorSourceId ?? -1)));
     if (door.hp <= 0 || !known) continue;
-    if (approachRoomSecurityDoor(door, player, now)) saveObstacleState(door);
+    if (approachRoomSecurityDoor(door, player, now, visitedRooms)) saveObstacleState(door);
     const threatened = securityDoorCanSeal(door, now) && currentMonsters.some(monster => monster.active && !monster.dead &&
       distanceSquared(monster, door.position) <= SECURITY_DOOR_RADIUS ** 2);
     const leaf = securityDoorLeafFootprint(door);
@@ -4142,6 +4142,7 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
     resetMonsterPathPlanningStats: () => void;
     monsterPathPlanningStats: () => MonsterPathPlanningStats | null;
     discoveredCorridors: () => string[];
+    discoveredRooms: () => number[];
     closedSecurityDoors: () => string[];
     layout: () => DungeonLayout | null;
     destroyScenery: (id: string) => void;
@@ -4238,6 +4239,7 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
   },
   monsterPathPlanningStats: () => monsterPathPlanningStats ? { ...monsterPathPlanningStats } : null,
   discoveredCorridors: () => [...visitedCorridors],
+  discoveredRooms: () => [...visitedRooms],
   closedSecurityDoors: () => closedSecurityLeaves.rects.map(leaf => leaf.securityDoorId!),
   layout: () => structuredClone(currentLayout),
   destroyScenery(id): void {

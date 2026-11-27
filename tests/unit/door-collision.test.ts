@@ -137,7 +137,7 @@ describe("solid door leaves", () => {
     expect(playOneShot.mock.calls).toEqual([["sfx-door-close"], ["sfx-door-open"], ["sfx-door-close"], ["sfx-door-open"]]);
   });
 
-  it("keeps an unexplored room's security entrance green and closed until approach, then seals on threat", () => {
+  it("keeps an unexplored room's security entrance closed until reveal, even with a saved open flag", () => {
     vi.useFakeTimers();
     const door = { side: "E", position: { x: 0, y: 0 } };
     const model = { id: "room-door", linkId: "direct", roomDoorRoomId: 1, roomDoorSourceId: 0,
@@ -156,13 +156,25 @@ describe("solid door leaves", () => {
       visited: new Set([0]), visitedCorridors: new Set<string>(),
       doors: [entry], securityDoors: new Map([[model.id, entry]]), playOneShot,
       lightOnScreen: () => true, onDoorCollisionChanged: vi.fn(),
-    }) as Pick<PhaserRenderer, "updateSecurityDoor"> & { updateDoors(animate: boolean): void };
+    }) as Pick<PhaserRenderer, "updateSecurityDoor"> & {
+      updateDoors(animate: boolean): void; visited: Set<number>; visitedCorridors: Set<string>;
+    };
 
     renderer.updateDoors(false);
     expect(entry.passable).toBe(false);
     expect(light.setVisible).toHaveBeenCalledWith(true);
     expect(light.setColor).not.toHaveBeenCalled(); // Clear/green until the first threat.
+    // Old saves can contain a prematurely opened flag. Neither the live update
+    // nor a fog refresh may release collision before the destination is revealed.
     model.roomDoorOpened = true;
+    renderer.visitedCorridors.add(model.linkId);
+    renderer.updateSecurityDoor(model.id, false, false);
+    renderer.updateDoors(true);
+    vi.advanceTimersByTime(3000);
+    expect(entry.open).toBe(false);
+    expect(entry.passable).toBe(false);
+    expect(playOneShot).not.toHaveBeenCalled();
+    renderer.visited.add(model.roomDoorRoomId);
     renderer.updateSecurityDoor(model.id, false, false);
     vi.advanceTimersByTime(300);
     expect(entry.passable).toBe(true);

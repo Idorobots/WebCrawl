@@ -34,12 +34,19 @@ export function isSecurityDoor(item: Decoration): item is SecurityDoor {
   return item.kind === "security-door";
 }
 
-export function approachRoomSecurityDoor(door: SecurityDoor, player: Point, now: number): boolean {
-  if (door.roomDoorRoomId === undefined || door.roomDoorOpened || door.destroyed ||
+export function approachRoomSecurityDoor(door: SecurityDoor, player: Point, now: number,
+  revealedRooms: ReadonlySet<number>): boolean {
+  if (door.roomDoorRoomId === undefined || !revealedRooms.has(door.roomDoorRoomId) || door.roomDoorOpened || door.destroyed ||
       Math.hypot(player.x - door.x, player.y - door.y) > ROOM_SECURITY_DOOR_APPROACH_RADIUS) return false;
   door.roomDoorOpened = true;
   door.armedAt = now + ROOM_SECURITY_DOOR_ARM_DELAY_MS;
   return true;
+}
+
+/** Seeing a corridor or source room reveals the door, but does not unlock its destination. */
+export function securityDoorCanOpen(door: SecurityDoor, revealedRooms: ReadonlySet<number>): boolean {
+  return door.roomDoorRoomId === undefined ||
+    (revealedRooms.has(door.roomDoorRoomId) && door.roomDoorOpened === true);
 }
 
 export function securityDoorCanSeal(door: SecurityDoor, now: number): boolean {
