@@ -101,7 +101,7 @@ import { contentPagesForRoom, domToGraph } from "./domain/graph";
 import { layoutOrthogonal } from "./domain/layout";
 import { advanceMonsterStatuses, applyBulletStatuses, monsterMovementSpeed, stunMonster } from "./domain/monster-status";
 import { chooseReachablePath, FailedPathCache, monsterEscapeStep, monsterPathSearchIsDue, PathSearchBudget, SharedPathCache, walkableApproachPoint, walkableSegment } from "./domain/pathfinding";
-import { closestPortalWithUrl, entryPortalFor, hasBlockingPortalMonsters, initialPlayerPosition, updatePortalAvailability, updatePortalContacts } from "./domain/portals";
+import { closestPortalWithUrl, entryPortalFor, hasBlockingPortalMonsters, initialPlayerPosition, LUCKY_PORTAL_LABEL, LUCKY_PORTAL_URL, updatePortalAvailability, updatePortalContacts } from "./domain/portals";
 import { scoreForRun, timedShieldState, type LootInventory } from "./domain/scoring";
 import {
   bailoutDurationMs, collectPowerup, createPlayerState, criticalBulletDamage, extraProjectiles,
@@ -546,7 +546,7 @@ function renderPortalPreview(): void {
     return;
   }
   if (visiblePortalId !== closest.id) {
-    portalPreviewUrlEl.textContent = closest.url;
+    portalPreviewUrlEl.textContent = closest.url === LUCKY_PORTAL_URL ? LUCKY_PORTAL_LABEL : closest.url;
     visiblePortalId = closest.id;
   }
   portalPreviewEl.hidden = false;
@@ -655,8 +655,14 @@ function renderContentBrowser(): void {
   dismissedContentPointId = null;
 }
 
-function navigateTo(url: string, returnRoomId = currentRoomId): Promise<void> {
+async function navigateTo(url: string, returnRoomId = currentRoomId): Promise<void> {
   hideLinkMenu();
+  if (url === LUCKY_PORTAL_URL) {
+    showLoadingScreen(LUCKY_PORTAL_LABEL);
+    setLoadingTask("lucky", "Picking a random page");
+    url = await luckyUrl();
+    completeLoadingTask("lucky");
+  }
   const nextStateId = stateIdForPage(url, floorNumber() + 1);
   return loadPage(url, {
     pushCurrent: true,

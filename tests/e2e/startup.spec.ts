@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { BOSS_CAMERA_SCALE, CAMERA_SCALE, MOBILE_CAMERA_SCALE } from "../../src/client/config";
 import { LIGHT_DETAIL_STORAGE_KEY } from "../../src/client/render/light-detail";
+import { LUCKY_PORTAL_LABEL, LUCKY_PORTAL_URL } from "../../src/client/domain/portals";
 import {
   BOSS_DEFINITIONS,
   PLAYER_DAMAGE_INVULNERABILITY_MS,
@@ -1271,6 +1272,65 @@ test("hides boss health during restart loading and resets it for the next encoun
   await expect(loading).toBeHidden({ timeout: 30_000 });
   await expect(game).toHaveAttribute("data-active-bosses", "0");
   await expect(bossHud).toBeHidden();
+});
+
+for (const [name, fixture, rooms, boss] of [
+  ["single-room", "<body></body>", "1", false],
+  ["linkless boss", "<body><main>Boss deck</main></body>", "2", true],
+] as const) test(`escapes a ${name} floor through an I'm feeling lucky portal`, async ({ page }) => {
+  let selections = 0;
+  await stubRemoteFetchFallbacks(page, fixture);
+  await page.route("**/api/fetch?**", route => route.fulfill({ contentType: "text/html", body: fixture }));
+  await page.route("https://en.wikipedia.org/wiki/**", route => route.fulfill({
+    contentType: "text/html", headers: { "access-control-allow-origin": "*" }, body: fixture,
+  }));
+  await page.route("https://en.wikipedia.org/w/api.php?**", route => {
+    selections += 1;
+    return route.fulfill({ json: { query: { random: [{ title: "Lucky destination" }] } } });
+  });
+  await page.route("https://hacker-news.firebaseio.com/v0/topstories.json", route => {
+    selections += 1;
+    return route.fulfill({ json: [123] });
+  });
+  await page.route("https://hacker-news.firebaseio.com/v0/item/123.json", route =>
+    route.fulfill({ json: { url: "https://example.com/lucky" } }));
+  await page.goto("/");
+  await signIn(page);
+  await page.locator("#welcomeUrlInput").fill("https://example.com/dead-end");
+  await page.getByRole("button", { name: "Go" }).click();
+  const game = page.locator("#gameCanvas");
+  await expect(game).toHaveAttribute("data-rooms", rooms, { timeout: 30_000 });
+  await setPlayerInvulnerable(page, true);
+  const stairs = () => page.evaluate(() =>
+    (window as Window & { __webcrawlTest?: { stairs: () => Array<{
+      id: string; url: string | null; enabled: boolean; x: number; y: number;
+    }> } }).__webcrawlTest!.stairs());
+  const exits = (await stairs()).filter(stair => stair.url === LUCKY_PORTAL_URL);
+  expect(exits).toHaveLength(1);
+  expect(exits[0]!.enabled).toBe(!boss);
+  expect(selections).toBe(0);
+  await page.evaluate(() => {
+    (window as Window & { __webcrawlTest?: { defeatAllMonsters: () => void } }).__webcrawlTest!.defeatAllMonsters();
+  });
+  await expect.poll(async () => (await stairs()).find(stair => stair.url === LUCKY_PORTAL_URL)?.enabled).toBe(true);
+  const exit = exits[0]!;
+  await teleportPlayer(page, { x: exit.x, y: exit.y + 50 });
+  await expect(page.locator("#portalPreviewUrl")).toHaveText(LUCKY_PORTAL_LABEL);
+  await page.keyboard.down("ArrowUp");
+  try {
+    await expect(page.locator("#sideFloorLabel")).toHaveText("FLOOR 2", { timeout: 30_000 });
+  } finally {
+    await page.keyboard.up("ArrowUp");
+  }
+  await expect(page.locator("#urlBarText")).toHaveText(/^https:\/\/(example\.com\/lucky|en\.wikipedia\.org\/wiki\/Lucky_destination)$/);
+  expect(selections).toBe(1);
+  await page.evaluate(() => {
+    return (window as Window & { __webcrawlTest?: { goBack: () => Promise<void> } }).__webcrawlTest!.goBack();
+  });
+  await expect(page.locator("#sideFloorLabel")).toHaveText("FLOOR 1");
+  await expect(page.locator("#urlBarText")).toHaveText("https://example.com/dead-end");
+  expect((await stairs()).filter(stair => stair.url === LUCKY_PORTAL_URL)).toHaveLength(1);
+  expect(selections).toBe(1);
 });
 
 test("moves continuously with WASD and arrow keys", async ({ page }) => {

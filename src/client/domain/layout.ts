@@ -10,6 +10,7 @@ import type {
 import { stableHash } from "./hash";
 import { ROOM_DEFINITIONS, WORLD_GEOMETRY } from "./specs";
 import type { AuthoredRooms } from "./authored-rooms";
+import { LUCKY_PORTAL_URL } from "./portals";
 
 interface Bounds {
   left: number;
@@ -166,9 +167,17 @@ function routeOverlapsOtherCorridor(
   });
 }
 
+function withEscapePortal(layout: DungeonLayout): DungeonLayout {
+  if (layout.nodes.length !== 1 && layout.nodes.some(room => room.hrefs.length > 0)) return layout;
+  const room = layout.nodes.find(room => room.isBossArena) ?? layout.nodes.find(room => !room.isRoot) ?? layout.nodes[0];
+  // Reserve the slot before generating scenery, browsers, and interactive objects.
+  if (room && !room.hrefs.includes(LUCKY_PORTAL_URL)) room.hrefs.unshift(LUCKY_PORTAL_URL);
+  return layout;
+}
+
 export function layoutOrthogonal(graph: DungeonGraph, authoredRooms: AuthoredRooms = new Map()): DungeonLayout {
   const ordinary = placeRooms(graph, undefined, authoredRooms);
-  if (ordinary.nodes.length < 2) return ordinary;
+  if (ordinary.nodes.length < 2) return withEscapePortal(ordinary);
   const root = ordinary.nodes.find(room => room.isRoot) ?? ordinary.nodes[0]!;
 
   // Depth is measured over the whole graph rather than the ordinary placement,
@@ -209,10 +218,10 @@ export function layoutOrthogonal(graph: DungeonGraph, authoredRooms: AuthoredRoo
   for (const candidate of candidates) {
     const layout = placeRooms(graph, candidate.id, authoredRooms);
     if (!layout.nodes.some(room => room.id === candidate.id)) continue;
-    if (depth.get(candidate.id) === Math.max(...layout.nodes.map(roomDepth))) return layout;
+    if (depth.get(candidate.id) === Math.max(...layout.nodes.map(roomDepth))) return withEscapePortal(layout);
     fallback ??= layout;
   }
-  return fallback ?? ordinary;
+  return withEscapePortal(fallback ?? ordinary);
 }
 
 function placeRooms(graph: DungeonGraph, bossRoomId?: number, authoredRooms: AuthoredRooms = new Map()): DungeonLayout {

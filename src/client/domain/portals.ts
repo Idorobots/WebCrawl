@@ -3,6 +3,10 @@ import { PORTAL_DEFINITION } from "./world-specs";
 import { ellipseContainsEllipse } from "./geometry";
 import type { EllipseRadii } from "../types";
 
+/** Resolved with the welcome screen's random-page picker when entered. */
+export const LUCKY_PORTAL_URL = "webcrawl:lucky";
+export const LUCKY_PORTAL_LABEL = "I'm feeling lucky";
+
 export function entryPortalFor(
   roomStairs: readonly Stair[],
   spawnPortalUrl?: string | null,
