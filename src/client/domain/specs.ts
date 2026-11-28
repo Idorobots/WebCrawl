@@ -99,6 +99,30 @@ export const ROOM_DEFINITIONS: Record<RoomShape | "boss", { width: number; heigh
   boss: { width: ENVIRONMENT_SEGMENT_SIZE * 8, height: ENVIRONMENT_SEGMENT_SIZE * 8 },
 };
 
+/** Even segment counts keep shared doorways aligned with the wall modules. */
+export const ROOM_SIZE_PRESETS = {
+  square: ROOM_DEFINITIONS.rectangle,
+  chamber: { width: ENVIRONMENT_SEGMENT_SIZE * 6, height: ENVIRONMENT_SEGMENT_SIZE * 6 },
+  lounge: { width: ENVIRONMENT_SEGMENT_SIZE * 6, height: ENVIRONMENT_SEGMENT_SIZE * 4 },
+  study: { width: ENVIRONMENT_SEGMENT_SIZE * 4, height: ENVIRONMENT_SEGMENT_SIZE * 6 },
+  hall: ROOM_DEFINITIONS.wide,
+  tower: ROOM_DEFINITIONS.tall,
+  gallery: { width: ENVIRONMENT_SEGMENT_SIZE * 10, height: ENVIRONMENT_SEGMENT_SIZE * 4 },
+  shaft: { width: ENVIRONMENT_SEGMENT_SIZE * 4, height: ENVIRONMENT_SEGMENT_SIZE * 10 },
+} as const;
+
+/** Small combat spaces dominate; most exceptions add only two wall segments. */
+export const ROOM_SIZE_WEIGHTS: Record<keyof typeof ROOM_SIZE_PRESETS, number> = {
+  square: 160,
+  lounge: 12,
+  study: 12,
+  chamber: 6,
+  hall: 4,
+  tower: 4,
+  gallery: 1,
+  shaft: 1,
+};
+
 const PLAYER_ORIGIN = { x: 0.5, y: 0.90625 };
 const PLAYER_WALK_ORIGIN = { x: 0.5, y: 0.90625 };
 const PLAYER_VISUAL: ActorVisualDefinition = {

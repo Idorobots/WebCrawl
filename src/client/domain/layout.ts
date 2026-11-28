@@ -8,7 +8,7 @@ import type {
   Point,
 } from "../types";
 import { stableHash } from "./hash";
-import { ROOM_DEFINITIONS, WORLD_GEOMETRY } from "./specs";
+import { ROOM_DEFINITIONS, ROOM_SIZE_PRESETS, ROOM_SIZE_WEIGHTS, WORLD_GEOMETRY } from "./specs";
 import type { AuthoredRooms } from "./authored-rooms";
 import { LUCKY_PORTAL_URL } from "./portals";
 
@@ -28,6 +28,19 @@ const FORK_TRUNK_SEGMENTS = 3;
 const MULTI_FORK_TRUNK_SEGMENTS = 9;
 const FORK_BRANCH_SPACING_SEGMENTS = 6;
 const FORK_BRANCH_GAP_SEGMENTS = 3;
+const ROOM_SIZES = Object.entries(ROOM_SIZE_WEIGHTS).map(([name, weight]) => ({
+  definition: ROOM_SIZE_PRESETS[name as keyof typeof ROOM_SIZE_PRESETS], weight,
+}));
+const ROOM_SIZE_WEIGHT = ROOM_SIZES.reduce((total, preset) => total + preset.weight, 0);
+
+export function roomSizeForSeed(seed: number): { width: number; height: number } {
+  let roll = (stableHash(`${seed}|room-size`) >>> 16) % ROOM_SIZE_WEIGHT;
+  for (const preset of ROOM_SIZES) {
+    if (roll < preset.weight) return preset.definition;
+    roll -= preset.weight;
+  }
+  return ROOM_DEFINITIONS.rectangle;
+}
 
 export function roomBounds(node: GraphNode, x = node.x, y = node.y, margin = 0): Bounds {
   return {
@@ -63,8 +76,9 @@ function configureRoom(node: GraphNode, childCount: number, authoredRooms: Autho
     node.height = definition.height;
     return;
   }
-  node.width = ROOM_DEFINITIONS.rectangle.width;
-  node.height = ROOM_DEFINITIONS.rectangle.height;
+  const definition = node.isRoot ? ROOM_DEFINITIONS.rectangle : roomSizeForSeed(node.lootSeed);
+  node.width = definition.width;
+  node.height = definition.height;
 }
 
 function opposite(direction: Direction): Direction {
@@ -92,7 +106,9 @@ function sideSegmentCount(room: GraphNode, side: Direction): number {
 }
 
 export function doorCapacity(room: GraphNode, side: Direction): number {
-  return Math.max(1, sideSegmentCount(room, side) / 2 - 1);
+  // Slots alternate around the center. Leave a full corner module outside
+  // both cells reserved by a door, including on six- and ten-segment sides.
+  return Math.max(1, 1 + 2 * Math.floor((sideSegmentCount(room, side) - 4) / 4));
 }
 
 function doorOffsetForSlot(room: GraphNode, side: Direction, slot: number): number {
@@ -175,9 +191,91 @@ function withEscapePortal(layout: DungeonLayout): DungeonLayout {
   return layout;
 }
 
+/** Make bent suites from real rooms, so walls, fog, combat and routing agree. */
+function withRoomSections(layout: DungeonLayout, graph: DungeonGraph, authoredRooms: AuthoredRooms): DungeonLayout {
+  const originals = [...layout.nodes].sort((a, b) =>
+    stableHash(`${a.lootSeed}|room-suite`) - stableHash(`${b.lootSeed}|room-suite`) || a.id - b.id);
+  // A few compact bends, not two extra rooms for every fourth DOM element.
+  let budget = originals.length < 4 ? 0 : Math.min(2, Math.max(1, Math.floor(originals.length / 12)));
+  let nextId = Math.max(-1, ...graph.nodes.map(room => room.id)) + 1;
+  for (const room of originals) {
+    if (!budget) break;
+    if (room.isRoot || room.isBossArena || authoredRooms.has(room.id) || room.childCount > 3) continue;
+    const seed = stableHash(`${room.lootSeed}|room-suite`);
+    const rotation = seed % CARDINALS.length;
+    const directions = CARDINALS.map((_, index) => CARDINALS[(rotation + index) % CARDINALS.length]!);
+    let added = false;
+    for (const direction of directions) {
+      // Keep existing entrances intact; a suite uses a previously blank side.
+      if (layout.links.some(link =>
+        (link.source.id === room.id && link.direction === direction) ||
+        (link.target.id === room.id && link.targetDirection === direction))) continue;
+      for (const turn of [1, -1]) {
+        const bend = CARDINALS[(CARDINALS.indexOf(direction) + turn + 4) % 4]!;
+        const sections: GraphNode[] = [];
+        const links: LayoutLink[] = [];
+        let parent = room;
+        for (const [index, side] of [direction, bend].entries()) {
+          const definition = ROOM_SIZE_PRESETS.square;
+          const start = doorPositionForSlot(parent, side, 0);
+          const vector = directionVector(side);
+          const halfSize = (side === "E" || side === "W" ? definition.width : definition.height) / 2;
+          const section: GraphNode = {
+            ...room, ...definition,
+            id: nextId + index,
+            tag: "section",
+            parentId: parent.id,
+            sectionOf: room.id,
+            x: start.x + vector.x * halfSize,
+            y: start.y + vector.y * halfSize,
+            lootSeed: stableHash(`${seed}|section|${index}`),
+            isRoot: false, isBossArena: false,
+            parentSide: opposite(side), directionFromParent: side,
+            childCount: index === 0 ? 1 : 0,
+            hrefs: [], contentHtml: null, contentChunks: [], coalescedCount: 0,
+            label: `${room.label} / ${index === 0 ? "Antechamber" : "Side chamber"}`,
+            floorLabel: index === 0 ? "ANTECHAMBER" : "SIDE CHAMBER",
+            title: `${room.title} — ${index === 0 ? "Antechamber" : "Side chamber"}`,
+          };
+          const bounds = roomBounds(section);
+          const margin = WORLD_GEOMETRY.roomCollisionMargin;
+          const blocked = [...layout.nodes, ...sections].some(other => {
+            const sameSuite = other.id === room.id || other.sectionOf === room.id;
+            return boundsOverlap(
+              sameSuite ? bounds : roomBounds(section, section.x, section.y, margin),
+              roomBounds(other, other.x, other.y, sameSuite ? 0 : margin),
+            );
+          }) || layout.links.some(link => !link.direct && corridorIntersectsRoom(link, section));
+          if (blocked) break;
+          const end = doorPositionForSlot(section, opposite(side), 0);
+          sections.push(section);
+          links.push({
+            id: `${parent.id}->${section.id}`, source: parent, target: section,
+            direction: side, targetDirection: opposite(side), ownerRoomId: parent.id,
+            width: WORLD_GEOMETRY.corridorHalfWidth * 2, points: [start, end], direct: true, open: true,
+          });
+          parent = section;
+        }
+        // Commit the whole bend together; never leave half a preset behind.
+        if (sections.length !== 2) continue;
+        room.childCount += 1;
+        layout.nodes.push(...sections);
+        layout.links.push(...links);
+        nextId += sections.length;
+        budget -= 1;
+        added = true;
+        break;
+      }
+      if (added) break;
+    }
+  }
+  return layout;
+}
+
 export function layoutOrthogonal(graph: DungeonGraph, authoredRooms: AuthoredRooms = new Map()): DungeonLayout {
+  const finish = (layout: DungeonLayout) => withEscapePortal(withRoomSections(layout, graph, authoredRooms));
   const ordinary = placeRooms(graph, undefined, authoredRooms);
-  if (ordinary.nodes.length < 2) return withEscapePortal(ordinary);
+  if (ordinary.nodes.length < 2) return finish(ordinary);
   const root = ordinary.nodes.find(room => room.isRoot) ?? ordinary.nodes[0]!;
 
   // Depth is measured over the whole graph rather than the ordinary placement,
@@ -218,10 +316,10 @@ export function layoutOrthogonal(graph: DungeonGraph, authoredRooms: AuthoredRoo
   for (const candidate of candidates) {
     const layout = placeRooms(graph, candidate.id, authoredRooms);
     if (!layout.nodes.some(room => room.id === candidate.id)) continue;
-    if (depth.get(candidate.id) === Math.max(...layout.nodes.map(roomDepth))) return withEscapePortal(layout);
+    if (depth.get(candidate.id) === Math.max(...layout.nodes.map(roomDepth))) return finish(layout);
     fallback ??= layout;
   }
-  return withEscapePortal(fallback ?? ordinary);
+  return finish(fallback ?? ordinary);
 }
 
 function placeRooms(graph: DungeonGraph, bossRoomId?: number, authoredRooms: AuthoredRooms = new Map()): DungeonLayout {

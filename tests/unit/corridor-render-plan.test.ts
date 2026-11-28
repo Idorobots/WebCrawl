@@ -367,9 +367,10 @@ describe("corridor render planning", () => {
     const layout = layoutOrthogonal({
       nodes, links: [], originalCount: nodes.length, coalescedCount: 0, truncated: false,
     });
-    expect(new Set(layout.links.map(link => link.forkId)).size).toBe(1);
+    const branches = layout.links.filter(link => link.forkId);
+    expect(new Set(branches.map(link => link.forkId)).size).toBe(1);
     const plan = buildCorridorRenderPlan(layout, SEGMENT_SIZE);
-    const forks = [...new Map(layout.links.map(link => {
+    const forks = [...new Map(branches.map(link => {
       const point = link.points[link.forkPointIndex!]!;
       return [`${point.x}:${point.y}`, point] as const;
     })).values()];
@@ -519,6 +520,7 @@ describe("corridor render planning", () => {
       coalescedCount: 0,
       truncated: false,
     });
+    const branches = layout.links.filter(link => link.forkId);
     const plan = buildCorridorRenderPlan(layout, SEGMENT_SIZE);
     const segmentKeys = plan.segments.map(segment => [
       Math.min(segment.start.x, segment.end.x),
@@ -531,14 +533,14 @@ describe("corridor render planning", () => {
       layout.links.some(link => marking.label === link.target.floorLabel)
     );
     const returnBranchSigns = plan.markings.filter(marking => marking.label === nodes[0]!.floorLabel);
-    const nearestForkDistance = Math.min(...layout.links.map(link => {
+    const nearestForkDistance = Math.min(...branches.map(link => {
       const start = link.points[0]!;
       const fork = link.points[link.forkPointIndex!]!;
       return Math.hypot(fork.x - start.x, fork.y - start.y);
     }));
 
     expect(new Set(segmentKeys).size).toBe(segmentKeys.length);
-    expect(plan.segments).toHaveLength(layout.links.length + 4);
+    expect(plan.segments).toHaveLength(branches.length + 4);
     expect(entrySigns).toHaveLength(4);
     expect(entrySigns.every(sign => sign.lateralOffset === 0)).toBe(true);
     expect(entrySigns.every(sign => Math.hypot(
@@ -548,7 +550,7 @@ describe("corridor render planning", () => {
       entrySigns[0]!.position.x - entrySigns[0]!.start.x,
       entrySigns[0]!.position.y - entrySigns[0]!.start.y,
     )).toBe(SEGMENT_SIZE / 2);
-    expect(forwardBranchSigns).toHaveLength(layout.links.length);
+    expect(forwardBranchSigns).toHaveLength(branches.length);
     for (const marking of forwardBranchSigns) {
       expect(marking.lateralOffset).toBeCloseTo(-SEGMENT_SIZE * 5 / 6);
     }
@@ -557,9 +559,9 @@ describe("corridor render planning", () => {
       marking.position.y - marking.start.y,
     ) === SEGMENT_SIZE * 1.5)).toBe(true);
     expect(new Set(forwardBranchSigns.map(marking => marking.label))).toEqual(
-      new Set(layout.links.map(link => link.target.floorLabel)),
+      new Set(branches.map(link => link.target.floorLabel)),
     );
-    expect(returnBranchSigns).toHaveLength(layout.links.length);
+    expect(returnBranchSigns).toHaveLength(branches.length);
     for (const marking of returnBranchSigns) {
       expect(marking.lateralOffset).toBeCloseTo(SEGMENT_SIZE / 3);
     }

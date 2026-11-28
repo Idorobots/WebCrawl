@@ -53,7 +53,7 @@ async function startGame(page: Page): Promise<void> {
   // The renderer boots (and loads its texture atlas) before the world is
   // generated, so world attributes can lag the first canvas by several
   // seconds. 30s matches the app's own loading boot guard.
-  await expect(page.locator("#gameCanvas")).toHaveAttribute("data-rooms", "6", { timeout: 30_000 });
+  await expect(page.locator("#gameCanvas")).toHaveAttribute("data-rooms", "8", { timeout: 30_000 });
   await expect(page.locator("#gameCanvas")).toHaveAttribute("data-active-monsters", "0");
   await expect(page.locator("#gameCanvas")).toHaveAttribute("data-visited-rooms", "1");
 }
@@ -1034,7 +1034,7 @@ test("keeps generated world coordinates independent of viewport size", async ({ 
   await page.locator("#welcomeUrlInput").fill("https://example.com/start");
   await page.getByRole("button", { name: "Go" }).click();
   await expect(page.locator("#gameCanvas canvas")).toBeVisible();
-  await expect(page.locator("#gameCanvas")).toHaveAttribute("data-rooms", "6", { timeout: 30_000 });
+  await expect(page.locator("#gameCanvas")).toHaveAttribute("data-rooms", "8", { timeout: 30_000 });
 
   expect({
     player: await playerPosition(page),
@@ -1278,6 +1278,7 @@ for (const [name, fixture, rooms, boss] of [
   ["single-room", "<body></body>", "1", false],
   ["linkless boss", "<body><main>Boss deck</main></body>", "2", true],
 ] as const) test(`escapes a ${name} floor through an I'm feeling lucky portal`, async ({ page }) => {
+  test.setTimeout(120_000);
   let selections = 0;
   await stubRemoteFetchFallbacks(page, fixture);
   await page.route("**/api/fetch?**", route => route.fulfill({ contentType: "text/html", body: fixture }));
@@ -1318,7 +1319,11 @@ for (const [name, fixture, rooms, boss] of [
   await expect(page.locator("#portalPreviewUrl")).toHaveText(LUCKY_PORTAL_LABEL);
   await page.keyboard.down("ArrowUp");
   try {
-    await expect(page.locator("#sideFloorLabel")).toHaveText("FLOOR 2", { timeout: 30_000 });
+    await expect.poll(async () => ({
+      floor: await page.locator("#sideFloorLabel").textContent(),
+      selections,
+      player: await playerPosition(page),
+    }), { timeout: 30_000 }).toMatchObject({ floor: "FLOOR 2", selections: 1 });
   } finally {
     await page.keyboard.up("ArrowUp");
   }
@@ -1817,7 +1822,7 @@ test("loads a page directly when the site allows CORS, without hitting the relay
   await signIn(page);
   await page.locator("#welcomeUrlInput").fill("https://example.com/start");
   await page.getByRole("button", { name: "Go" }).click();
-  await expect(page.locator("#gameCanvas")).toHaveAttribute("data-rooms", "6", { timeout: 30_000 });
+  await expect(page.locator("#gameCanvas")).toHaveAttribute("data-rooms", "8", { timeout: 30_000 });
   expect(relayHits).toBe(0);
 });
 
@@ -1852,7 +1857,7 @@ test("shows the ClosedNS Code loading session while fetching a page", async ({ p
   await expect(page.locator('[data-task="generate"] .loading-task-label')).toHaveText("Generating level");
   await expect(page.locator('[data-task="boot"] .loading-task-label')).toHaveText("Booting the renderer");
 
-  await expect(page.locator("#gameCanvas")).toHaveAttribute("data-rooms", "6", { timeout: 30_000 });
+  await expect(page.locator("#gameCanvas")).toHaveAttribute("data-rooms", "8", { timeout: 30_000 });
   await expect(loading).not.toBeVisible({ timeout: 30_000 });
 });
 

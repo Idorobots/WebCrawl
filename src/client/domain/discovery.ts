@@ -52,6 +52,21 @@ export function discoveriesAtPoint(
         Math.abs(point.y - junction.point.y) > WORLD_GEOMETRY.corridorHalfWidth) continue;
     for (const id of junction.linkIds) if (!corridorKnown(id)) newCorridors.add(id);
   }
+  // A doorless bend is one visible space. Reveal every open section together,
+  // without revealing the ordinary rooms beyond its external doors.
+  const openLinks = layout.links.filter(link => link.direct && link.open);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const link of openLinks) {
+      const sourceKnown = rooms.has(link.source.id) || newRooms.has(link.source.id);
+      const targetKnown = rooms.has(link.target.id) || newRooms.has(link.target.id);
+      if (sourceKnown === targetKnown) continue;
+      const room = sourceKnown ? link.target : link.source;
+      newRooms.set(room.id, room);
+      changed = true;
+    }
+  }
   return { rooms: [...newRooms.values()], corridors: [...newCorridors] };
 }
 

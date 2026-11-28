@@ -29,7 +29,7 @@ async function startMobileGame(page: Page): Promise<void> {
   await page.locator("#welcomeUrlInput").fill("https://example.com/start");
   await page.getByRole("button", { name: "Go" }).click();
   await expect(page.locator("#gameCanvas")).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator("#gameCanvas")).toHaveAttribute("data-rooms", "6", { timeout: 30_000 });
+  await expect(page.locator("#gameCanvas")).toHaveAttribute("data-rooms", "8", { timeout: 30_000 });
 }
 
 test("centers the flashlight on the player before any input", async ({ page }) => {

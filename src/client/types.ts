@@ -125,6 +125,8 @@ export interface GraphNode extends Point {
   isRoot: boolean;
   /** Selected combat arena on this floor, independent of the room's HTML tag. */
   isBossArena?: boolean;
+  /** Original DOM room owning this adjoining, independently explored section. */
+  sectionOf?: number;
   isHidden: boolean;
   parentSide: Direction | null;
   directionFromParent: Direction | null;
@@ -164,6 +166,8 @@ export interface LayoutLink {
   points: Point[];
   /** Rooms share a doorway; both points coincide and there is no corridor floor. */
   direct?: boolean;
+  /** Wide, doorless opening joining sections of a bent room. Only for direct links. */
+  open?: boolean;
   forkId?: string;
   forkPointIndex?: number;
 }

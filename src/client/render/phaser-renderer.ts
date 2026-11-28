@@ -1379,7 +1379,7 @@ export class PhaserRenderer {
     for (const module of buildRoomWalls(room, doors, SEGMENT_SIZE)) {
       statics.push(this.rememberStatic(this.createEnvironmentModule(module).setAlpha(alpha)));
     }
-    for (const door of doors.filter(door => !door.sharedTarget &&
+    for (const door of doors.filter(door => !door.sharedTarget && !door.open &&
       !this.roomSecurityDoorKeys.has(`${room.id}:${door.position.x}:${door.position.y}`))) {
       const halves = this.createDoorHalves(door);
       this.doors.push({ door, roomId: room.id, halves, open: false, passable: false, locked: false });
@@ -1447,9 +1447,10 @@ export class PhaserRenderer {
   }
 
   private roomFloorAsset(room: GraphNode): string {
-    if (room.isRoot) return ASSETS.floorPlain;
-    if (room.isBossArena) return ASSETS.floorHex;
-    return BASE_FLOOR_ASSETS[room.lootSeed % BASE_FLOOR_ASSETS.length] ?? ASSETS.floorPlain;
+    const owner = room.sectionOf === undefined ? room : this.layout?.nodes.find(node => node.id === room.sectionOf) ?? room;
+    if (owner.isRoot) return ASSETS.floorPlain;
+    if (owner.isBossArena) return ASSETS.floorHex;
+    return BASE_FLOOR_ASSETS[owner.lootSeed % BASE_FLOOR_ASSETS.length] ?? ASSETS.floorPlain;
   }
 
   private addRoomFloorDetails(

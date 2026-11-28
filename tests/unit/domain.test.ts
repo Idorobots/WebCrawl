@@ -158,6 +158,7 @@ const node = (id: number, parentId: number | null, depth: number, overrides: Par
 const forkGroups = (links: readonly LayoutLink[]): Map<string, LayoutLink[]> => {
   const groups = new Map<string, LayoutLink[]>();
   for (const link of links) {
+    if (!link.forkId) continue;
     const group = groups.get(link.forkId!) ?? [];
     group.push(link);
     groups.set(link.forkId!, group);
@@ -481,7 +482,7 @@ describe("layout and geometry", () => {
     expect(layout.nodes.map(({ id, x, y, shape }) => ({ id, x, y, shape }))).toEqual(
       repeated.nodes.map(({ id, x, y, shape }) => ({ id, x, y, shape })),
     );
-    expect(layout.nodes).toHaveLength(graph.nodes.length);
+    expect(layout.nodes.filter(room => room.sectionOf === undefined)).toHaveLength(graph.nodes.length);
     expect(layout.hiddenCount).toBe(0);
     expect(graph).toEqual(originalGraph);
     expect(layout.nodes[0]).toMatchObject({ x: 0, y: 0 });
@@ -812,14 +813,15 @@ describe("layout and geometry", () => {
       truncated: false,
     });
 
-    expect(forkLayout.nodes).toHaveLength(nodes.length);
+    const branches = forkLayout.links.filter(link => link.forkId);
+    expect(forkLayout.nodes.filter(room => room.sectionOf === undefined)).toHaveLength(nodes.length);
     expect(forkLayout.hiddenCount).toBe(0);
-    expect(forkLayout.links).toHaveLength(8);
-    expect(new Set(forkLayout.links.map(link => link.forkId)).size).toBe(4);
-    expect(new Set(forkLayout.links.map(link => JSON.stringify(link.points[0]))).size).toBe(4);
-    expect(new Set(forkLayout.links.map(link => `${link.points[1]!.x}:${link.points[1]!.y}`)).size).toBe(4);
+    expect(branches).toHaveLength(8);
+    expect(new Set(branches.map(link => link.forkId)).size).toBe(4);
+    expect(new Set(branches.map(link => JSON.stringify(link.points[0]))).size).toBe(4);
+    expect(new Set(branches.map(link => `${link.points[1]!.x}:${link.points[1]!.y}`)).size).toBe(4);
     expect([...forkGroups(forkLayout.links).values()].map(links => links.length)).toEqual([2, 2, 2, 2]);
-    for (const link of forkLayout.links) {
+    for (const link of branches) {
       expect(link.points).toHaveLength(3);
       expect(link.forkPointIndex).toBe(1);
       expect(link.targetDirection).toBeDefined();
@@ -887,8 +889,9 @@ describe("layout and geometry", () => {
     expect(corridorForks.hiddenCount).toBe(0);
     expect([...forkGroups(roomForks.links).values()].map(group => group.length)).toEqual([2, 2, 2, 2]);
     expect([...forkGroups(corridorForks.links).values()].map(group => group.length)).toEqual([8]);
-    expect(new Set(corridorForks.links.map(link => JSON.stringify(link.points[0]))).size).toBe(1);
-    const forks = corridorForks.links.map(link => link.points[1]!);
+    const corridorBranches = corridorForks.links.filter(link => link.forkId);
+    expect(new Set(corridorBranches.map(link => JSON.stringify(link.points[0]))).size).toBe(1);
+    const forks = corridorBranches.map(link => link.points[1]!);
     expect(new Set(forks.map(point => `${point.x}:${point.y}`)).size).toBe(4);
     const start = corridorForks.links[0]!.points[0]!;
     expect(Math.hypot(forks[7]!.x - start.x, forks[7]!.y - start.y))
@@ -913,7 +916,7 @@ describe("layout and geometry", () => {
     const shortFork = layoutOrthogonal({
       nodes: corridorRoot, links: [], originalCount: corridorRoot.length, coalescedCount: 0, truncated: false,
     });
-    expect(shortFork.links).toHaveLength(3);
+    expect(shortFork.links.filter(link => link.forkId)).toHaveLength(3);
     expect(forkGroups(shortFork.links).size).toBe(1);
   });
 
@@ -935,7 +938,7 @@ describe("layout and geometry", () => {
     const nodes = [node(0, null, 0), ...Array.from({ length: count }, (_, index) => node(index + 1, 0, 1))];
     const forkLayout = layoutOrthogonal({ nodes, links: [], originalCount: nodes.length, coalescedCount: 0, truncated: false });
     const placedCount = Math.min(count, 32);
-    expect(forkLayout.links).toHaveLength(placedCount);
+    expect(forkLayout.links.filter(link => link.forkId)).toHaveLength(placedCount);
     expect(forkLayout.hiddenCount).toBe(count - placedCount);
     const groups = forkGroups(forkLayout.links);
     expect(groups.size).toBe(Math.min(4, Math.ceil(placedCount / 2)));

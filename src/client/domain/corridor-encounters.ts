@@ -203,7 +203,7 @@ export function buildSecurityDoors(layout: DungeonLayout, saved: ReadonlyMap<str
   });
   const roomDoors = layout.links.flatMap((link): SecurityDoor[] => {
     const room = link.target;
-    if (room.isRoot || room.isHidden || room.isBossArena || room.tag === "script" ||
+    if (link.open || room.isRoot || room.isHidden || room.isBossArena || room.tag === "script" ||
         stableHash(`${room.lootSeed}|${link.id}|room-security-door`) % 4 !== 0) return [];
     const position = link.points[link.points.length - 1]!;
     const direction = link.targetDirection ?? ({ N: "S", E: "W", S: "N", W: "E" } as const)[link.direction];

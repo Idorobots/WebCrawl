@@ -97,6 +97,7 @@ export function buildMinimapGeometry(
   const doors: MinimapGeometry["doors"] = [];
   const doorKeys = new Set<string>();
   for (const link of layout.links) {
+    if (link.direct && link.open) continue;
     const corridorVisible = visibleLinkIds.has(link.id);
     const endpoints = link.direct
       ? [{ point: link.points[0], side: link.direction,
@@ -393,6 +394,22 @@ export class MinimapRenderer {
       context.strokeStyle = explored ? MINIMAP_COLORS.border : MINIMAP_COLORS.scannedBorder;
       context.lineWidth = 1;
       context.strokeRect(corner.x, corner.y, room.width * geometry.scale, room.height * geometry.scale);
+    }
+    // Show the same wide gaps as the world, rather than drawing three closed
+    // rectangles (and misleading door markers) for a single bent space.
+    context.lineCap = "butt";
+    context.lineWidth = 2;
+    for (const link of geometry.links) {
+      if (!link.direct || !link.open || !geometry.roomIds.has(link.source.id) || !geometry.roomIds.has(link.target.id)) continue;
+      const point = geometry.project(link.points[0]!);
+      const halfSpan = WORLD_GEOMETRY.segmentSize * geometry.scale;
+      const vertical = link.direction === "E" || link.direction === "W";
+      context.strokeStyle = this.revealed.has(link.source.id) && this.revealed.has(link.target.id)
+        ? MINIMAP_COLORS.room : MINIMAP_COLORS.scannedRoom;
+      context.beginPath();
+      context.moveTo(point.x - (vertical ? 0 : halfSpan), point.y - (vertical ? halfSpan : 0));
+      context.lineTo(point.x + (vertical ? 0 : halfSpan), point.y + (vertical ? halfSpan : 0));
+      context.stroke();
     }
     context.restore();
   }

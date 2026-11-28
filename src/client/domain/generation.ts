@@ -719,7 +719,10 @@ export function buildDecorations(
     });
     // Count shared trunks once, while allowing every branch and parallel hall to contribute.
     const longLength = candidates.reduce((sum, candidate) => sum + (candidate.short ? 0 : candidate.length), 0);
-    let remaining = Math.max(1, Math.ceil(longLength / CORRIDOR_FURNISHING_SPACING));
+    // Larger room presets can stretch the fork trunks considerably. Keep
+    // corridor encounters sparse instead of scaling only with that length.
+    let remaining = Math.max(1, Math.min(Math.floor(layout.nodes.length / 2),
+      Math.ceil(longLength / CORRIDOR_FURNISHING_SPACING)));
     candidates.sort((a, b) => Number(a.short) - Number(b.short) || a.link.source.depth - b.link.source.depth ||
       a.distance - b.distance || a.seed - b.seed);
     for (const section of candidates) {

@@ -88,7 +88,7 @@ export function buildWallFootprints(layout: DungeonLayout,
   for (const room of layout.nodes) {
     const doors = roomDoorsForLayout(layout, room);
     rectangles.push(...footprintsForModules(buildRoomWalls(room, doors, s)));
-    rectangles.push(...doors.filter(door => !door.sharedTarget)
+    rectangles.push(...doors.filter(door => !door.sharedTarget && !door.open)
       .flatMap(door => wallPieceFootprints(doorPiece(door), door.position)));
   }
   for (const door of securityDoors) if (door.roomDoorRoomId === undefined) {

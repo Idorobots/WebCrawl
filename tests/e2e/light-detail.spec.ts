@@ -51,7 +51,7 @@ test("lighting settings on the login screen persist and apply to the game", asyn
   await page.locator("#welcomeUrlInput").fill("https://example.com/start");
   await page.getByRole("button", { name: "Go" }).click();
   const host = page.locator("#gameCanvas");
-  await expect(host).toHaveAttribute("data-rooms", "6", { timeout: 30_000 });
+  await expect(host).toHaveAttribute("data-rooms", "8", { timeout: 30_000 });
   await expect(host).toHaveAttribute("data-light-detail", "high");
   await expect(host).toHaveAttribute("data-aura-mode", "light2d");
   const fps = page.locator("#debugFps");

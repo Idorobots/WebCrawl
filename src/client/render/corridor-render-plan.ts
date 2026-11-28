@@ -23,17 +23,21 @@ export interface WallModulePlan extends Point {
 export interface DoorModulePlan {
   position: Point;
   side: "N" | "E" | "S" | "W";
+  /** Reserve the wall opening without a door sprite or narrow jambs. */
+  open?: boolean;
 }
 
 /** Shared placements for rendering and floor-level collision. Direct doors appear once. */
 export function roomDoorsForLayout(layout: DungeonLayout, room: GraphNode): (DoorModulePlan & { sharedTarget?: boolean })[] {
   const doors: (DoorModulePlan & { sharedTarget?: boolean })[] = [];
   for (const link of layout.links) {
-    if (link.source.id === room.id) doors.push({ position: link.points[0]!, side: link.direction });
+    const passage = link.direct && link.open ? { open: true } : {};
+    if (link.source.id === room.id) doors.push({ position: link.points[0]!, side: link.direction, ...passage });
     if (link.target.id === room.id) doors.push({
       position: link.points[link.points.length - 1]!,
       side: link.targetDirection ?? ({ N: "S", E: "W", S: "N", W: "E" } as const)[link.direction],
       sharedTarget: link.direct,
+      ...passage,
     });
   }
   return doors;
