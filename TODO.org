@@ -1703,6 +1703,9 @@ Do not run the e2e tests. I'll do this as a last step.
 - When a shooting walker is right at the security door, it doesn't attempt to break the door because it doesn't have a bash ability.
 - Sometimes security doors on rooms are opening automatically before the room is revealed. These should remain closed until the player reveals the room.
 - Curving bullet powerup curves towards monsters in unrevealed rooms (possibly when paired with adjacent minimap reveal powerup).
-* Bugs
+* DONE Bugs
+:LOGBOOK:
+- State "DONE"       from              [2026-11-28 Sat 14:56]
+:END:
 - Boss health bar visible on the loading screen after restarting game.
 - Boss music continues to play the next song when the player dies.

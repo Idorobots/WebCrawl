@@ -1825,6 +1825,8 @@ let bossFightArmedRoomId: number | null = null;
  * doors of a fight restored mid-run until every enemy in the arena is gone.
  */
 function updateBossFightForRoom(room: GraphNode): void {
+  // A lethal bullet can stop the encounter earlier in this same game tick.
+  if (!playerAlive) return;
   const boss = bossForArenaRoom(room.id);
   if (!boss) return;
   if (boss.dead) {
@@ -4166,6 +4168,7 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
     spawnPowerup: (kind: PowerupKind, position?: Point) => LootItem | null;
     playerFacing: () => Point;
     damagePlayer: (amount: number) => void;
+    primeEnemyBulletHit: (damage: number) => void;
     spawnHealingEffect: () => void;
     primeSpawnerSpawn: () => Pick<Monster, "id" | "x" | "y"> | null;
     primeMinibossSceneryBlock: () => { monster: Monster; blocker: Decoration } | null;
@@ -4305,6 +4308,13 @@ function teleportPlayerTo(x: number, y: number, immediate = true): void {
   },
   playerFacing: () => ({ ...playerFacing }),
   damagePlayer: applyPlayerDamage,
+  primeEnemyBulletHit(damage): void {
+    playerDamageInvulnerableUntil = 0;
+    bullets.push({
+      id: "test-enemy-hit", owner: "enemy", ...playerCollisionCenter(),
+      vx: 0, vy: 0, damage, traveled: 0, depthOffsetY: 0,
+    });
+  },
   spawnHealingEffect(): void {
     renderer.spawnEffect(PLAYER_SPEC.visual.effects?.healing, player.x, player.y, PLAYER_SPEC.spriteSize, { followPlayer: true });
   },

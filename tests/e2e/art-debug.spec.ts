@@ -73,6 +73,63 @@ test("boots directly into the playable, authored art floor without fetching a pa
   await expect(page.locator("#bossHud")).toBeVisible();
 });
 
+test("does not start another boss song after a lethal projectile hits the player", async ({ page }) => {
+  await page.goto("/?art-debug");
+  const host = page.locator("#gameCanvas");
+  await expect(host).toHaveAttribute("data-rooms", String(layout.nodes.length), { timeout: 60_000 });
+  await host.click(); // Unlock Web Audio before starting the encounter.
+  const arena = layout.nodes.find(room => room.label === "kimi-spiral")!;
+  await page.evaluate(({ x, y }) => {
+    const target = window as unknown as Window & {
+      __webcrawlScene: import("phaser").Scene;
+      __webcrawlTest: {
+        setPlayerInvulnerable: (enabled: boolean) => void;
+        teleportPlayerTo: (x: number, y: number) => void;
+      };
+      __bossDeathSongs: string[];
+    };
+    target.__bossDeathSongs = [];
+    const sound = target.__webcrawlScene.sound;
+    const add = sound.add.bind(sound);
+    sound.add = ((key, config) => {
+      if (key.startsWith("sounds/boss/")) target.__bossDeathSongs.push(key);
+      return add(key, config);
+    }) as typeof sound.add;
+    const api = target.__webcrawlTest;
+    api.setPlayerInvulnerable(true);
+    api.teleportPlayerTo(x, y);
+  }, { x: arena.x, y: arena.y + 180 });
+  const songs = () => page.evaluate(() =>
+    (window as unknown as Window & { __bossDeathSongs: string[] }).__bossDeathSongs);
+  await expect(host).toHaveAttribute("data-active-bosses", "1", { timeout: 30_000 });
+  await expect.poll(songs, { timeout: 30_000 }).toHaveLength(1);
+  await expect.poll(() => page.evaluate(() => {
+    const scene = (window as unknown as Window & { __webcrawlScene: import("phaser").Scene }).__webcrawlScene;
+    return scene.cache.audio.getKeys().filter(key => key.startsWith("sounds/boss/")).length;
+  }), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
+
+  // Prime a lethal projectile so death occurs inside updateBullets,
+  // before the encounter lifecycle runs later in the same game tick.
+  await page.evaluate(() => {
+    const api = (window as unknown as Window & { __webcrawlTest: {
+      primeEnemyBulletHit: (damage: number) => void;
+      setPlayerInvulnerable: (enabled: boolean) => void;
+    } }).__webcrawlTest;
+    api.setPlayerInvulnerable(false);
+    api.primeEnemyBulletHit(100);
+  });
+  await expect(page.locator("#deathModal")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => {
+    const target = window as unknown as Window & {
+      __webcrawlScene: import("phaser").Scene;
+      __bossDeathSongs: string[];
+    };
+    return target.__bossDeathSongs.flatMap(key => target.__webcrawlScene.sound.getAll(key))
+      .map(sound => ({ key: sound.key, playing: sound.isPlaying, pendingRemove: sound.pendingRemove }));
+  })).toEqual([]);
+  expect(await songs()).toHaveLength(1);
+});
+
 test("shows a dormant grayscale boss before the arena doors lock and wakes it afterward", async ({ page }) => {
   await page.goto("/?art-debug");
   const host = page.locator("#gameCanvas");
