@@ -106,7 +106,7 @@ describe("solid door leaves", () => {
     renderer.updateDoors(false);
     expect(playOneShot).not.toHaveBeenCalled();
     renderer.updateSecurityDoor(model.id, true, false);
-    expect(playOneShot).toHaveBeenLastCalledWith("sfx-door-close");
+    expect(playOneShot).toHaveBeenLastCalledWith("sfx-door-close", 0.3, door.position);
     expect(entry.passable).toBe(false);
     vi.advanceTimersByTime(100);
     expect(half.setTexture.mock.lastCall?.[0]).toMatch(/_interim_1\.png$/);
@@ -114,7 +114,7 @@ describe("solid door leaves", () => {
     expect(half.setTexture.mock.lastCall?.[0]).toMatch(/_closed\.png$/);
 
     renderer.updateSecurityDoor(model.id, false, false);
-    expect(playOneShot).toHaveBeenLastCalledWith("sfx-door-open");
+    expect(playOneShot).toHaveBeenLastCalledWith("sfx-door-open", 0.3, door.position);
     vi.advanceTimersByTime(300);
     expect(entry.passable).toBe(true);
 
@@ -123,7 +123,7 @@ describe("solid door leaves", () => {
     model.hp = 0;
     model.destroyed = true;
     renderer.updateSecurityDoorDamage(model.id);
-    expect(playOneShot).toHaveBeenLastCalledWith("sfx-door-open");
+    expect(playOneShot).toHaveBeenLastCalledWith("sfx-door-open", 0.3, door.position);
     vi.advanceTimersByTime(100);
     expect(half.setTexture.mock.lastCall?.[0]).toMatch(/_interim_2\.png$/);
     renderer.updateDoors(true); // Fog refresh while opening must not skip the animation.
@@ -134,7 +134,10 @@ describe("solid door leaves", () => {
     vi.advanceTimersByTime(100);
     expect(half.setTexture.mock.lastCall?.[0]).toMatch(/_open\.png$/);
     expect(entry.passable).toBe(true);
-    expect(playOneShot.mock.calls).toEqual([["sfx-door-close"], ["sfx-door-open"], ["sfx-door-close"], ["sfx-door-open"]]);
+    expect(playOneShot.mock.calls).toEqual([
+      ["sfx-door-close", 0.3, door.position], ["sfx-door-open", 0.3, door.position],
+      ["sfx-door-close", 0.3, door.position], ["sfx-door-open", 0.3, door.position],
+    ]);
   });
 
   it("keeps an unexplored room's security entrance closed until reveal, even with a saved open flag", () => {
@@ -182,7 +185,7 @@ describe("solid door leaves", () => {
     expect(light.setColor).toHaveBeenCalledWith(0xff972c);
     vi.advanceTimersByTime(300);
     expect(entry.passable).toBe(false);
-    expect(playOneShot.mock.calls).toEqual([["sfx-door-open"], ["sfx-door-close"]]);
+    expect(playOneShot.mock.calls).toEqual([["sfx-door-open", 0.3, door.position], ["sfx-door-close", 0.3, door.position]]);
   });
 
   it("keeps collision throughout both interim frames and releases it only on the open frame", () => {
@@ -209,7 +212,7 @@ describe("solid door leaves", () => {
     expect(collision.mock.lastCall?.[0]).toEqual([closedDoorFootprint(door)]);
     renderer.visitedCorridors.add("hall");
     renderer.updateDoors(true);
-    expect(playOneShot).toHaveBeenCalledExactlyOnceWith("sfx-door-open");
+    expect(playOneShot).toHaveBeenCalledExactlyOnceWith("sfx-door-open", 0.3, door.position);
     expect(collision.mock.lastCall?.[0]).toHaveLength(1);
     vi.advanceTimersByTime(100);
     expect(half.setTexture.mock.lastCall?.[0]).toMatch(/_interim_2\.png$/);

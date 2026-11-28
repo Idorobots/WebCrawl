@@ -1513,7 +1513,7 @@ function renderBulletImpact(bullet: Bullet): void {
     PLAYER_SPEC.spriteSize,
     { lightColor: renderer.bulletColor(bullet), size: bulletDamageEffectSize(bullet) },
   );
-  renderer.playDamageSound();
+  renderer.playDamageSound(bullet);
 }
 
 function damageObstacle(item: Decoration, amount: number, bullet?: Bullet, pendingAmbushes?: Decoration[]): void {
@@ -1523,7 +1523,7 @@ function damageObstacle(item: Decoration, amount: number, bullet?: Bullet, pendi
   if (isSecurityDoor(item)) {
     saveObstacleState(item);
     renderer.updateSecurityDoorDamage(item.id);
-    if (item.destroyed) renderer.playExplosionSound();
+    if (item.destroyed) renderer.playExplosionSound(item);
     return;
   }
 
@@ -1549,7 +1549,7 @@ function damageObstacle(item: Decoration, amount: number, bullet?: Bullet, pendi
     saveObstacleState(item);
     const destroyedItem = { ...item };
     renderer.spawnExplosion(item.visual.animations?.destroy, item.x, item.y, item.size);
-    renderer.playExplosionSound();
+    renderer.playExplosionSound(item);
     // Keep the same object reference so existing obstacle cells immediately see the wreck.
     if (item.vendingKind) Object.assign(item, vendingWreck(item));
     renderDecorations();
@@ -1599,7 +1599,7 @@ function damageObstacle(item: Decoration, amount: number, bullet?: Bullet, pendi
         size: bulletDamageEffectSize(bullet),
       },
     );
-    renderer.playDamageSound();
+    renderer.playDamageSound(item);
     saveObstacleState(item);
     renderDecorations();
   }
@@ -1939,7 +1939,7 @@ function updateMonsterSpawners(timestamp: number): void {
     }
     spawner.spawnAnimationStartedAt = timestamp;
     spawner.pendingSpawnAt = timestamp + SPAWNER_CHARGE_UP_MS;
-    renderer.playSpawnerSpawnSound();
+    renderer.playSpawnerSpawnSound(spawner);
   }
   if (spawned) {
     renderMonsters();
@@ -2150,7 +2150,7 @@ function damageMonster(
     failedMonsterPaths.forget(monster);
     monster.deathAnimating = true;
     renderer.spawnExplosion(monster.visual.effects?.destroy, monster.x, monster.y, monster.size);
-    renderer.playExplosionSound();
+    renderer.playExplosionSound(monster);
     runStats.kills += 1;
 
     if (isBoss(monster)) {
@@ -2196,7 +2196,7 @@ function damageMonster(
         size: bulletDamageEffectSize(bullet),
       },
     );
-    renderer.playDamageSound();
+    renderer.playDamageSound(monster);
     saveMonsterState(monster);
     updateMonsterPositions();
     if (monster.bossKind) updateBossHud();
@@ -2225,7 +2225,7 @@ function updateContentPoints(timestamp: number): void {
       item.contentTurningOff = !enabled;
       item.spawnAnimationStartedAt = timestamp;
       changed = true;
-      renderer.playContentToggleSound();
+      renderer.playContentToggleSound(item);
     } else if (enabled && item.spawnAnimationStartedAt === undefined) {
       item.contentTurningOff = false;
       item.spawnAnimationStartedAt = timestamp - CONTENT_TOGGLE_FRAME_MS;
@@ -2295,7 +2295,7 @@ function shootEnemyVolley(monster: Monster, direction: Point, timestamp: number)
   }
   monster.attackKind = "ranged";
   monster.lastAttackAt = timestamp;
-  renderer.playEnemyShotSound(monster.kind);
+  renderer.playEnemyShotSound(monster.kind, monster);
   renderBullets();
 }
 
@@ -2324,7 +2324,7 @@ function fireBossVolley(monster: Monster, target: Point, timestamp: number, ring
   monster.attackKind = "ranged";
   if (!ring) monster.lastAttackAt = timestamp;
   saveMonsterState(monster);
-  renderer.playEnemyShotSound(monster.kind);
+  renderer.playEnemyShotSound(monster.kind, monster);
   renderBullets();
 }
 
@@ -2576,7 +2576,7 @@ function attackBlockingScenery(monster: Monster, target: Point, timestamp: numbe
   monster.moveDir = cardinalDirection(item.x - monster.x, item.y - monster.y);
   monster.attackKind = "melee";
   monster.lastAttackAt = timestamp;
-  renderer.playMeleeSound();
+  renderer.playMeleeSound(monster);
   damageObstacle(item, monster.attackDamage);
   if (!item.destroyed && !monster.dead && !monster.path?.length) rememberUnreachableMonsterPath(monster);
   return true;
@@ -2838,7 +2838,7 @@ function updateGlmCharge(monster: Monster, dt: number, timestamp: number, stage:
         monster.chargeHit = true;
         monster.attackKind = "melee";
         monster.lastAttackAt = timestamp;
-        renderer.playMeleeSound();
+        renderer.playMeleeSound(monster);
         applyPlayerDamage(monster.attackDamage);
       }
       if (timestamp < monster.chargeUntil) return true;
@@ -2946,7 +2946,7 @@ function updateBoss(monster: Monster, dt: number, timestamp: number): boolean | 
     hasLineOfSight(actorCollisionCenter(monster, worldPoint(monster, "hitboxOffset")), playerCollisionCenter())) {
     monster.attackKind = "melee";
     monster.lastAttackAt = timestamp;
-    renderer.playMeleeSound();
+    renderer.playMeleeSound(monster);
     applyPlayerDamage(monster.attackDamage);
   }
   if (monster.nextVolleyAt === undefined) monster.nextVolleyAt = timestamp + GLM_HUNTER_ATTACKS.initialRingDelayMs;
@@ -3159,7 +3159,7 @@ function handleSecurityDoorPursuit(monster: Monster, dt: number, timestamp: numb
 function bashSecurityDoor(monster: Monster, door: SecurityDoor, timestamp: number): void {
   monster.attackKind = "melee";
   monster.lastAttackAt = timestamp;
-  renderer.playMeleeSound();
+  renderer.playMeleeSound(door);
   damageObstacle(door, monster.attackDamage);
 }
 
@@ -3443,7 +3443,7 @@ function runGameTick(timestamp: number): void {
     ) {
       monster.attackKind = "melee";
       monster.lastAttackAt = timestamp;
-      renderer.playMeleeSound();
+      renderer.playMeleeSound(monster);
       applyPlayerDamage(monster.attackDamage);
     } else if (
       monster.attackPattern !== "melee" &&

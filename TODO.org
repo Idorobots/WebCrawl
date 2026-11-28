@@ -1540,10 +1540,15 @@ slowly from further away. Let's start with 3 bullets and increase that by 1 bull
 - The boss battle is considered done when the room is cleared - the boss is killed and no other enemies remain in the boss arena. This condition should also be true for the opening of the arena doors.
 
 * Room layout
+- Some rooms should be generated empty (without any monsters).
+
+- We should have a more varied set of room size presets - currently the layout is fine, but all rooms seem very similar. Ideally, rooms could be shaped differently, with bends and sections within the rooms that are separate rooms.
+
+* Room layout
 - We currently have different hard-coded shapes of rooms, but it would be nice to be able to build arbitrary shapes out of tiles of floors and walls. The layout engine should first plan the level map and generate room shapes, then connect them with corridors. Each corridor should start and end with a door, either horizontal or vertical. Rooms & corridors should be constructed in such a fashion, that they can all be enclosed with tiled wall pieces.
+
 - A level can consist of only the initial room. Should be handled gracefully by placing an "I'm feeling lucky" portal within it.
 - When a floor has no links at all, add a random link (same as I'm feeling lucky button) to one of the rooms. If there is a boss arena, place the link in that arena.
-- Some rooms should be generated empty (without any monsters).
 
 * Hidden rooms
 `display: none` rooms are considered "hidden rooms". The renderer should not show corridors leading to those hidden rooms from the other rooms. Only when the player "discovers" the room (enters one of the corridors leading into the hidden room), should it appear together with its corridors on the viewport and on the minimap.
@@ -1663,6 +1668,7 @@ Use the sprites in scenery/vending/vending*.png and debris debris/vending*.png f
 
 * Audio bugs
 - Machine beeps ambient loop is not a loop.
+* Audio bugs
 - Sounds from afar are too loud. These sholud be lower voluem the farther away they are.
 
 * Soundscape

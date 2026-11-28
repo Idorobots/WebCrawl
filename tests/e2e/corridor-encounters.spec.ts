@@ -38,6 +38,7 @@ type TestWindow = Window & {
   };
   __doorShooter?: Monster;
   __doorShots?: Array<{ at: number; kind: Monster["attackKind"] }>;
+  __doorShotVolumes?: number[];
 };
 
 const url = "https://example.com/corridor-encounters";
@@ -349,6 +350,13 @@ for (const kind of ["shooter-light", "shooter-heavy"] as const) test(`${kind} sh
     api.setPlayerInvulnerable(true);
     api.setMonsterAggroRadius(0);
     api.defeatAllMonsters();
+    target.__doorShotVolumes = [];
+    const sound = target.__webcrawlScene.sound;
+    const add = sound.add.bind(sound);
+    sound.add = ((key, config) => {
+      if (key === "sounds/shots/weapon/blaster8.mp3") target.__doorShotVolumes!.push(config?.volume ?? 1);
+      return add(key, config);
+    }) as typeof sound.add;
     let previousAttack = -Infinity;
     target.__webcrawlScene.events.on("postupdate", () => {
       const monster = target.__doorShooter;
@@ -392,6 +400,7 @@ for (const kind of ["shooter-light", "shooter-heavy"] as const) test(`${kind} sh
     const hp = await page.evaluate(id => {
       const api = (window as unknown as TestWindow).__webcrawlTest;
       const hp = api.securityDoors().find(item => item.id === id)!.hp;
+      (window as unknown as TestWindow).__doorShotVolumes = [];
       api.setMonsterAggroRadius(Infinity);
       return hp;
     }, door.id);
@@ -402,12 +411,15 @@ for (const kind of ["shooter-light", "shooter-heavy"] as const) test(`${kind} sh
       const target = window as unknown as TestWindow;
       target.__webcrawlTest.setMonsterAggroRadius(0);
       return { shots: target.__doorShots!, lastSearch: target.__doorShooter!.lastPathSearchAt,
-        position: { x: target.__doorShooter!.x, y: target.__doorShooter!.y } };
+        position: { x: target.__doorShooter!.x, y: target.__doorShooter!.y }, volumes: target.__doorShotVolumes! };
     });
     expect(result.position).toEqual(actor);
     expect(result.lastSearch).toBeUndefined();
     expect(result.shots.length).toBeGreaterThanOrEqual(2);
     expect(result.shots.every(shot => shot.kind === "ranged")).toBe(true);
+    expect(result.volumes.length).toBeGreaterThanOrEqual(2);
+    const expectedVolume = 0.2 * (1 - Math.hypot(actor.x - player.x, actor.y - player.y) / 1_200) ** 2;
+    for (const volume of result.volumes) expect(volume).toBeCloseTo(expectedVolume, 5);
     for (let index = 1; index < result.shots.length; index++) {
       expect(result.shots[index]!.at - result.shots[index - 1]!.at).toBeGreaterThanOrEqual(definition.attackCooldownMs);
     }

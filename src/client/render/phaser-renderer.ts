@@ -284,6 +284,7 @@ const PLAYER_FOOTSTEP_SOUNDS: readonly string[] = [
   "sounds/footsteps/player/footstep1.mp3",
 ];
 const MONSTER_LOOP_SOUND_SRC = "sounds/footsteps/robot/robot_heavy1.mp3";
+const WORLD_SOUND_MAX_DISTANCE = 1_200;
 const MONSTER_FOOTSTEP_MAX_DISTANCE = 900;
 const MONSTER_FOOTSTEP_RATE_BOOST = 1.2;
 const FOOTSTEP_SFX_VOLUME = 0.3;
@@ -1023,38 +1024,36 @@ export class PhaserRenderer {
     if (!preview) this.syncPortals(this.currentStairs, this.visited);
   }
 
-  playSpawnerSpawnSound(): void {
-    this.playOneShot("sfx-spawner-spawn");
+  playSpawnerSpawnSound(source: Point): void {
+    this.playOneShot("sfx-spawner-spawn", ONE_SHOT_SFX_VOLUME, source);
   }
 
-  playContentToggleSound(): void {
-    this.playOneShot("sfx-content-toggle");
+  playContentToggleSound(source: Point): void {
+    this.playOneShot("sfx-content-toggle", ONE_SHOT_SFX_VOLUME, source);
   }
 
   playWeaponShotSound(kind: string): void {
     this.playOneShot(WEAPON_SHOT_SOUNDS[kind] ?? WEAPON_SHOT_SOUNDS["pulse-rifle"]!, SHOT_SFX_VOLUME);
   }
 
-  playEnemyShotSound(kind: string): void {
-    this.playOneShot(ENEMY_SHOT_SOUNDS[kind] ?? DEFAULT_ENEMY_SHOT_SOUND, ENEMY_SHOT_SFX_VOLUME);
+  playEnemyShotSound(kind: string, source: Point): void {
+    this.playOneShot(ENEMY_SHOT_SOUNDS[kind] ?? DEFAULT_ENEMY_SHOT_SOUND, ENEMY_SHOT_SFX_VOLUME, source);
   }
 
-  playMeleeSound(): void {
-    this.playOneShot(pickRandom(MELEE_SOUNDS), SHOT_SFX_VOLUME);
+  playMeleeSound(source: Point): void {
+    this.playOneShot(pickRandom(MELEE_SOUNDS), SHOT_SFX_VOLUME, source);
   }
 
-  playDamageSound(): void {
+  playDamageSound(source: Point): void {
     const now = performance.now();
     if (now - this.lastDamageSoundAt < DAMAGE_SOUND_MIN_INTERVAL_MS) return;
-    this.lastDamageSoundAt = now;
-    this.playOneShot(pickRandom(DAMAGE_SOUNDS), DAMAGE_SFX_VOLUME);
+    if (this.playOneShot(pickRandom(DAMAGE_SOUNDS), DAMAGE_SFX_VOLUME, source)) this.lastDamageSoundAt = now;
   }
 
-  playExplosionSound(): void {
+  playExplosionSound(source: Point): void {
     const now = performance.now();
     if (now - this.lastExplosionSoundAt < EXPLOSION_SOUND_MIN_INTERVAL_MS) return;
-    this.lastExplosionSoundAt = now;
-    this.playOneShot(pickRandom(EXPLOSION_SOUNDS), EXPLOSION_SFX_VOLUME);
+    if (this.playOneShot(pickRandom(EXPLOSION_SOUNDS), EXPLOSION_SFX_VOLUME, source)) this.lastExplosionSoundAt = now;
   }
 
   playHealSound(): void {
@@ -1156,10 +1155,12 @@ export class PhaserRenderer {
       }
       const sprite = this.monsters.get(item.id);
       if (!sprite) continue;
-      const player = this.currentPlayer;
-      const distance = Math.hypot(item.x - player.x, item.y - player.y);
-      const attenuation = Math.max(0, 1 - distance / MONSTER_FOOTSTEP_MAX_DISTANCE);
-      if (!focused || attenuation <= 0) continue;
+      const attenuation = this.soundAttenuation(item, MONSTER_FOOTSTEP_MAX_DISTANCE);
+      if (!focused || attenuation <= 0) {
+        state?.sound?.destroy();
+        if (state) state.sound = null;
+        continue;
+      }
       const rate = Math.min(2, Math.max(0.5, item.speed / MONSTER_WALK_REFERENCE_SPEED * MONSTER_FOOTSTEP_RATE_BOOST));
       if (!state) {
         state = { sound: null };
@@ -1181,15 +1182,24 @@ export class PhaserRenderer {
     }
   }
 
-  private playOneShot(key: string, volume = ONE_SHOT_SFX_VOLUME): void {
+  private soundAttenuation(source: Point, maxDistance = WORLD_SOUND_MAX_DISTANCE): number {
+    const distance = Math.hypot(source.x - this.currentPlayer.x, source.y - this.currentPlayer.y);
+    // Squared falloff keeps nearby effects clear without distant combat dominating.
+    return Math.max(0, 1 - distance / maxDistance) ** 2;
+  }
+
+  private playOneShot(key: string, volume = ONE_SHOT_SFX_VOLUME, source?: Point): boolean {
     // A suspended WebAudio context (window out of focus) freezes context time;
     // sounds started meanwhile would all fire together when focus returns.
-    if (document.hidden || !document.hasFocus()) return;
+    if (document.hidden || !document.hasFocus()) return false;
     const scene = this.scene;
-    if (!scene || !scene.cache.audio.exists(key)) return;
+    if (!scene || !scene.cache.audio.exists(key)) return false;
+    if (source) volume *= this.soundAttenuation(source);
+    if (volume <= 0) return false;
     const sound = scene.sound.add(key, { volume });
     sound.play();
     sound.once(Phaser.Sound.Events.COMPLETE, () => sound.destroy());
+    return true;
   }
 
   setWorld(layout: DungeonLayout, visited: ReadonlySet<number>, pageUrl: string, corridors: ReadonlySet<string> = new Set(),
@@ -1715,7 +1725,7 @@ export class PhaserRenderer {
     const locked = security.threatened && (entry.locked || !occupied);
     if (entry.locked !== locked) {
       entry.locked = locked;
-      if (locked && entry.open) this.playOneShot("sfx-door-close");
+      if (locked && entry.open) this.playOneShot("sfx-door-close", ONE_SHOT_SFX_VOLUME, entry.door.position);
     }
     this.transitionDoor(entry, known && !locked && securityDoorCanOpen(security.model, this.visited), true);
   }
@@ -1777,7 +1787,7 @@ export class PhaserRenderer {
       frame(open ? "open" : "closed");
       return;
     }
-    if (open) this.playOneShot("sfx-door-open");
+    if (open) this.playOneShot("sfx-door-open", ONE_SHOT_SFX_VOLUME, entry.door.position);
     const frames = open ? ["interim_2", "interim_1", "open"] : ["interim_1", "interim_2", "closed"];
     frames.forEach((suffix, index) => {
       entry.timers!.push(this.scene!.time.delayedCall((index + 1) * 100, () => frame(suffix)));
@@ -1809,8 +1819,9 @@ export class PhaserRenderer {
       point.x === entry.door.position.x && point.y === entry.door.position.y);
     const toToggle = this.doors.filter(entry => !entry.security && entry.locked !== shouldLock(entry));
     if (!toToggle.length) return;
-    const closing = toToggle.some(entry => !entry.locked);
-    if (closing) this.playOneShot("sfx-door-close");
+    const closing = toToggle.filter(entry => !entry.locked)
+      .sort((a, b) => this.soundAttenuation(b.door.position) - this.soundAttenuation(a.door.position))[0];
+    if (closing) this.playOneShot("sfx-door-close", ONE_SHOT_SFX_VOLUME, closing.door.position);
     for (const entry of toToggle) {
       entry.locked = shouldLock(entry);
       if (entry.locked) this.transitionDoor(entry, false, true);
@@ -2090,7 +2101,7 @@ export class PhaserRenderer {
       const burstActive = seededUnit(profile.flickerSeed + burst * 977) < 0.3 && burstElapsed < burstDuration;
       if (burstActive && !profile.burstActive && time - this.lastFlickerSoundAt >= FLICKER_SOUND_MIN_INTERVAL_MS) {
         this.lastFlickerSoundAt = time;
-        this.playOneShot("sfx-lights-flicker", FLICKER_SFX_VOLUME);
+        this.playOneShot("sfx-lights-flicker", FLICKER_SFX_VOLUME, profile.light);
       }
       profile.burstActive = burstActive;
       const step = Math.floor(shiftedTime / FLICKER_STEP_MS);
