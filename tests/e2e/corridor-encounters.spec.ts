@@ -418,7 +418,7 @@ for (const kind of ["shooter-light", "shooter-heavy"] as const) test(`${kind} sh
     expect(result.shots.length).toBeGreaterThanOrEqual(2);
     expect(result.shots.every(shot => shot.kind === "ranged")).toBe(true);
     expect(result.volumes.length).toBeGreaterThanOrEqual(2);
-    const expectedVolume = 0.2 * (1 - Math.hypot(actor.x - player.x, actor.y - player.y) / 1_200) ** 2;
+    const expectedVolume = 0.2 * (1 - Math.hypot(actor.x - player.x, actor.y - player.y) / 1_800) ** 2;
     for (const volume of result.volumes) expect(volume).toBeCloseTo(expectedVolume, 5);
     for (let index = 1; index < result.shots.length; index++) {
       expect(result.shots[index]!.at - result.shots[index - 1]!.at).toBeGreaterThanOrEqual(definition.attackCooldownMs);

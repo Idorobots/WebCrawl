@@ -3,7 +3,7 @@ import { corridorDoorDistance } from "../../src/client/domain/corridor-encounter
 import { pointInCorridor } from "../../src/client/domain/geometry";
 import { actorAimDirection, actorCollisionCenter, actorProjectileOrigin } from "../../src/client/domain/combat";
 import { worldPoint } from "../../src/client/domain/object-geometry";
-import { chooseReachablePath } from "../../src/client/domain/pathfinding";
+import { chooseReachablePath, hasClearRouteTo } from "../../src/client/domain/pathfinding";
 import { securityDoorAimPoint, securityDoorLeafFootprint, wallBlocksSegment, wallHitboxes, wallHitBySegment,
   wallOverlapsEllipse, wallSafeProjectileOrigin, WallRectIndex } from "../../src/client/domain/wall-collision";
 import { DEFAULT_BULLET_SPEC, REGULAR_MONSTER_DEFINITIONS, WORLD_GEOMETRY } from "../../src/client/domain/world-specs";
@@ -59,6 +59,62 @@ describe("security door pursuit around corridor bends", () => {
     expect(route?.partial).toBeUndefined();
     expect(route?.path.at(-1)).toEqual(nearFace);
     expect(route?.path.some(point => point.y >= 480)).toBe(true);
+  });
+});
+
+describe("accessible player takes priority over a security door", () => {
+  const footprint = { x: 20, y: 20 };
+  const leaf = new WallRectIndex([{ x: -120, y: 288, width: 240, height: 25 }]);
+  const canTraverse = (from: Point, to: Point) => !wallBlocksSegment(from, to, footprint, leaf);
+
+  it("uses an open corridor shortcut even when the original corridor route crosses a door", () => {
+    const actor = { x: 0, y: 80 };
+    const player = { x: 500, y: 80 };
+    const shortcut = { ...link, id: "shortcut", points: [actor, player] };
+    expect(corridorDoorDistance(link, { x: 0, y: 300 }, actor, player, 1, 2)).toBe(220);
+    const clear = (from: Point, to: Point) => canTraverse(from, to) &&
+      [from, to].every(point => pointInCorridor(point.x, point.y, shortcut));
+    // The old waypoint still points through the leaf; direct player access wins.
+    expect(hasClearRouteTo(actor, player, [{ x: 0, y: 500 }], 0, clear)).toBe(true);
+  });
+
+  it("keeps a valid cached detour to the player instead of attacking a bypassable door", () => {
+    const actor = { x: 0, y: 80 };
+    const player = { x: 0, y: 400 };
+    const detour = [{ x: 200, y: 80 }, { x: 200, y: 400 }, player];
+    expect(canTraverse(actor, player)).toBe(false);
+    expect(hasClearRouteTo(actor, player, detour, 0, canTraverse)).toBe(true);
+  });
+
+  it("still targets the door when it blocks the player and there is no usable route", () => {
+    const actor = { x: 0, y: 80 };
+    const player = { x: 0, y: 400 };
+    expect(hasClearRouteTo(actor, player, [], 0, canTraverse)).toBe(false);
+    expect(hasClearRouteTo(actor, player, [{ x: 0, y: 200 }, player], 0, canTraverse)).toBe(false);
+  });
+
+  it("revalidates the route's connection when the player has moved beyond a closed door", () => {
+    expect(hasClearRouteTo({ x: 0, y: 80 }, { x: 0, y: 400 }, [{ x: 0, y: 200 }], 0, canTraverse)).toBe(false);
+  });
+
+  it("ignores consumed waypoints but rejects a newly blocked remaining segment", () => {
+    const actor = { x: 200, y: 400 };
+    const player = { x: 0, y: 400 };
+    const path = [{ x: 0, y: 80 }, { x: 200, y: 80 }, actor, player];
+    const divider = new WallRectIndex([{ x: 80, y: 340, width: 25, height: 120 }]);
+    const clear = (from: Point, to: Point) => canTraverse(from, to) &&
+      !wallBlocksSegment(from, to, footprint, divider);
+    expect(hasClearRouteTo(actor, player, path, 2, clear)).toBe(false);
+    // A detour below the new divider still works; old points across the leaf do not matter.
+    expect(hasClearRouteTo(actor, player,
+      [path[0]!, { x: 200, y: 500 }, { x: 0, y: 500 }, player], 1, clear)).toBe(true);
+  });
+
+  it("checks the monster footprint rather than treating a grazing center line as accessible", () => {
+    const actor = { x: 130, y: 80 };
+    const player = { x: 130, y: 400 };
+    expect(wallBlocksSegment(actor, player, { x: 1, y: 1 }, leaf)).toBe(false);
+    expect(hasClearRouteTo(actor, player, [], 0, canTraverse)).toBe(false);
   });
 });
 

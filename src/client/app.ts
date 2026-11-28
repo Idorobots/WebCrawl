@@ -100,7 +100,7 @@ import { approachRoomSecurityDoor, buildSecurityDoors, corridorDoorDistance, isS
 import { contentPagesForRoom, domToGraph } from "./domain/graph";
 import { layoutOrthogonal } from "./domain/layout";
 import { advanceMonsterStatuses, applyBulletStatuses, monsterMovementSpeed, stunMonster } from "./domain/monster-status";
-import { chooseReachablePath, FailedPathCache, monsterEscapeStep, monsterPathSearchIsDue, PathSearchBudget, SharedPathCache, walkableApproachPoint, walkableSegment } from "./domain/pathfinding";
+import { chooseReachablePath, FailedPathCache, hasClearRouteTo, monsterEscapeStep, monsterPathSearchIsDue, PathSearchBudget, SharedPathCache, walkableApproachPoint, walkableSegment } from "./domain/pathfinding";
 import { closestPortalWithUrl, entryPortalFor, hasBlockingPortalMonsters, initialPlayerPosition, LUCKY_PORTAL_LABEL, LUCKY_PORTAL_URL, updatePortalAvailability, updatePortalContacts } from "./domain/portals";
 import { scoreForRun, timedShieldState, type LootInventory } from "./domain/scoring";
 import {
@@ -3098,6 +3098,19 @@ function handleSecurityDoorPursuit(monster: Monster, dt: number, timestamp: numb
   }
   if (!blocker) return false;
 
+  // Corridor projections and stale waypoints can nominate an unrelated door.
+  // Actual player access takes priority, including a shot around a door frame
+  // or a cached detour that bypasses the leaf. Do not run a new A* search here.
+  const attackCenter = actorCollisionCenter(monster, worldPoint(monster, "hitboxOffset"));
+  const playerTarget = playerCollisionCenter();
+  const attackRange = monster.attackPattern === "melee" ? monsterMeleeRange(monster) : monsterEngagementRange(monster);
+  if (distanceSquared(attackCenter, playerTarget) <= attackRange ** 2 &&
+      (monster.attackPattern === "melee" ? wallLineOfSight(attackCenter, playerTarget) : visiblePlayerAimPoint(attackCenter))) return false;
+  if (monster.speed > 0 && hasClearRouteTo(monster, player,
+    monster.pathPartial ? [] : monster.path ?? [], monster.pathIndex ?? 0,
+    (from, to) => !wallBlocksSegment(from, to, footprint, wallFootprints) &&
+      walkableSegment(from, to, point => isMonsterWalkable(monster, point.x, point.y, false, false)))) return false;
+
   const { door, leaf } = blocker;
   const vertical = door.side === "E";
   const axis = vertical ? "x" : "y";
@@ -3106,7 +3119,6 @@ function handleSecurityDoorPursuit(monster: Monster, dt: number, timestamp: numb
   const thickness = vertical ? leaf.width : leaf.height;
   const nearSide = monster[axis] < leaf[axis] + thickness / 2 ? -1 : 1;
   const face = leaf[axis] + (nearSide === 1 ? thickness : 0);
-  const attackCenter = actorCollisionCenter(monster, worldPoint(monster, "hitboxOffset"));
   const aim = securityDoorAimPoint(leaf, attackCenter, door.side);
   const reach = Math.abs(monster[axis] - face);
   monster.moveDir = cardinalDirection(aim.x - attackCenter.x, aim.y - attackCenter.y);

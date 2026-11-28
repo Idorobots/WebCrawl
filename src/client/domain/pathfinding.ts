@@ -299,6 +299,25 @@ export function walkableSegment(
   return true;
 }
 
+/** Validate a direct shortcut or the unconsumed part of an existing route. */
+export function hasClearRouteTo(
+  from: Point,
+  target: Point,
+  path: readonly Point[],
+  pathIndex: number,
+  canTraverse: (from: Point, to: Point) => boolean,
+): boolean {
+  if (canTraverse(from, target)) return true;
+  if (pathIndex < 0 || pathIndex >= path.length || !canTraverse(path[path.length - 1]!, target)) return false;
+  let previous = from;
+  for (let index = pathIndex; index < path.length; index++) {
+    const point = path[index]!;
+    if (!canTraverse(previous, point)) return false;
+    previous = point;
+  }
+  return true;
+}
+
 /** Prefer a reachable player position over a graph-room waypoint. */
 export function chooseReachablePath(
   start: Point,
