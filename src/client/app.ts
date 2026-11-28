@@ -1189,6 +1189,7 @@ function unloadLevel(): void {
   renderer?.clear();
   bullets = [];
   currentMonsters = [];
+  bossHud.hidden = true;
   currentDecorations = [];
   currentVendingMachines = [];
   currentSpawners = [];

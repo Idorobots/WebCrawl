@@ -1213,6 +1213,66 @@ test("animates the camera both ways and keeps an active boss sized consistently 
   await expect(game).toHaveAttribute("data-arena-doors-locked", "0");
 });
 
+test("hides boss health during restart loading and resets it for the next encounter", async ({ page }) => {
+  const bossFixture = "<!doctype html><html><body><main>Boss deck</main></body></html>";
+  let holdFetch = false;
+  let releaseFetch!: () => void;
+  const fetchGate = new Promise<void>(resolve => { releaseFetch = resolve; });
+  const respond = async (route: import("@playwright/test").Route): Promise<void> => {
+    if (holdFetch) await fetchGate;
+    await route.fulfill({
+      status: 200,
+      headers: { "access-control-allow-origin": "*" },
+      contentType: "text/html",
+      body: bossFixture,
+    });
+  };
+  await page.route("https://example.com/**", respond);
+  await page.route("**/api/fetch?**", respond);
+  await page.goto("/?loading-screen");
+  await signIn(page);
+  await page.locator("#welcomeUrlInput").fill("https://example.com/boss");
+  await page.getByRole("button", { name: "Go" }).click();
+
+  const game = page.locator("#gameCanvas");
+  const loading = page.locator("#loadingScreen");
+  const bossHud = page.locator("#bossHud");
+  await expect(game).toHaveAttribute("data-rooms", /^\d+$/, { timeout: 30_000 });
+  await expect(loading).toBeHidden({ timeout: 30_000 });
+  await setPlayerInvulnerable(page, true);
+  const direction = await game.getAttribute("data-first-exit");
+  await alignPlayerToDoor(page, {
+    x: Number(await game.getAttribute("data-first-door-x")),
+    y: Number(await game.getAttribute("data-first-door-y")),
+  }, direction, 5);
+  const exitKey = { N: "ArrowUp", E: "ArrowRight", S: "ArrowDown", W: "ArrowLeft" }[direction ?? "N"] ?? "ArrowUp";
+  await page.keyboard.down(exitKey);
+  try {
+    await expect(game).toHaveAttribute("data-active-bosses", "1", { timeout: 30_000 });
+  } finally {
+    await page.keyboard.up(exitKey);
+  }
+  await expect(bossHud).toBeVisible();
+
+  await setPlayerInvulnerable(page, false);
+  await damagePlayer(page, 100);
+  await expect(page.locator("#deathModal")).toBeVisible();
+  await expect(bossHud).toBeHidden();
+  holdFetch = true;
+  try {
+    await page.locator("#restartButton").click();
+    await expect(loading).toBeVisible();
+    await expect(page.locator('[data-task="fetch"]')).toHaveAttribute("data-state", "run");
+    await expect(bossHud).toBeHidden();
+    await expect(bossHud).toHaveAttribute("hidden", "");
+  } finally {
+    releaseFetch();
+  }
+  await expect(loading).toBeHidden({ timeout: 30_000 });
+  await expect(game).toHaveAttribute("data-active-bosses", "0");
+  await expect(bossHud).toBeHidden();
+});
+
 test("moves continuously with WASD and arrow keys", async ({ page }) => {
   await startGame(page);
 

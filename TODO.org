@@ -1301,6 +1301,7 @@ We'll need the following additions to the player state:
 - Doors that require a key-card that needs to be found somewhere on the level.
 - Make security doors probability dependent on the floor level.
 - Make ambush rooms probability dependent on the floor level.
+- Ambush rooms should have a bait in them - loot, low probability of powerups & weapons on a pedestal (similar to the imge rooms).
 
 * DONE UI improvements
 :LOGBOOK:
@@ -1675,6 +1676,8 @@ Use the sprites in scenery/vending/vending*.png and debris debris/vending*.png f
 - Show the "name" of the level as a banner that disappears after a while on first load.
 - Show prompts from Samario displaying gameplay hints.
 - Camera shake when explosions happen enarby or when player takes damage.
+- Arena light should blink white/red together with the alert
+- Destroyed security doors should explode
 
 * DONE Login page
 :LOGBOOK:
@@ -1700,3 +1703,6 @@ Do not run the e2e tests. I'll do this as a last step.
 - When a shooting walker is right at the security door, it doesn't attempt to break the door because it doesn't have a bash ability.
 - Sometimes security doors on rooms are opening automatically before the room is revealed. These should remain closed until the player reveals the room.
 - Curving bullet powerup curves towards monsters in unrevealed rooms (possibly when paired with adjacent minimap reveal powerup).
+* Bugs
+- Boss health bar visible on the loading screen after restarting game.
+- Boss music continues to play the next song when the player dies.

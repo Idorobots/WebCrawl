@@ -2151,7 +2151,7 @@ body {
   opacity: 1;
 }
 
-#gameUi:not(.game-ui-ready) #mobileControls {
+#gameUi:not(.game-ui-ready) :is(#mobileControls, #bossHud) {
   visibility: hidden;
 }
 
