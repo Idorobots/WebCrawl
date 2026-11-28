@@ -284,8 +284,8 @@ const PLAYER_FOOTSTEP_SOUNDS: readonly string[] = [
   "sounds/footsteps/player/footstep1.mp3",
 ];
 const MONSTER_LOOP_SOUND_SRC = "sounds/footsteps/robot/robot_heavy1.mp3";
-const WORLD_SOUND_MAX_DISTANCE = 1_200;
-const MONSTER_FOOTSTEP_MAX_DISTANCE = 900;
+const WORLD_SOUND_MAX_DISTANCE = 1_800;
+const MONSTER_FOOTSTEP_MAX_DISTANCE = 1_350;
 const MONSTER_FOOTSTEP_RATE_BOOST = 1.2;
 const FOOTSTEP_SFX_VOLUME = 0.3;
 const FOOTSTEP_INTERVAL_MS = 125;

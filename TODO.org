@@ -1539,11 +1539,13 @@ slowly from further away. Let's start with 3 bullets and increase that by 1 bull
 
 - The boss battle is considered done when the room is cleared - the boss is killed and no other enemies remain in the boss arena. This condition should also be true for the opening of the arena doors.
 
-* Room layout
+* DONE Room layout
+:LOGBOOK:
+- State "DONE"       from              [2026-11-28 Sat 18:58]
+:END:
 - Some rooms should be generated empty (without any monsters).
 - A level can consist of only the initial room. Should be handled gracefully by placing an "I'm feeling lucky" portal within it.
 - When a floor has no links at all, add a random link (same as I'm feeling lucky button) to one of the rooms. If there is a boss arena, place the link in that arena.
-
 - We should have a more varied set of room size presets - currently the layout is fine, but all rooms seem very similar. Ideally, rooms could be shaped differently, with bends and sections within the rooms that are separate rooms.
 
 * Room layout

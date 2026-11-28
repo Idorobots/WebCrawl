@@ -46,7 +46,7 @@ describe("positional world audio", () => {
   it.each(effects)("fades %s with world distance from the player", (_name, play, baseVolume) => {
     const volumes: number[] = [];
     // Diagonal distances exercise both axes; the listener is away from the world origin.
-    for (const distance of [0, 300, 600, 900]) {
+    for (const distance of [0, 450, 900, 1_350]) {
       const { renderer, player, add } = audioRenderer();
       play(renderer, { x: player.x + distance * 0.6, y: player.y + distance * 0.8 });
       expect(add).toHaveBeenCalledOnce();
@@ -60,7 +60,7 @@ describe("positional world audio", () => {
 
   it.each(effects)("skips inaudible %s without suppressing a nearby effect", (_name, play) => {
     const { renderer, player, add } = audioRenderer();
-    play(renderer, { x: player.x + 1_200, y: player.y });
+    play(renderer, { x: player.x + 1_800, y: player.y });
     play(renderer, { x: player.x, y: player.y - 2_000 });
     expect(add).not.toHaveBeenCalled();
     play(renderer, player);
@@ -83,12 +83,12 @@ describe("positional world audio", () => {
     renderer.updateMonsterFootsteps([monster]);
     expect(sounds[0]!.setVolume).toHaveBeenLastCalledWith(0.3);
 
-    player.x += 450;
+    player.x += 675;
     renderer.updateMonsterFootsteps([monster]);
     expect(sounds[0]!.setVolume).toHaveBeenLastCalledWith(0.075);
     expect(add).toHaveBeenCalledOnce();
 
-    player.x += 450;
+    player.x += 675;
     renderer.updateMonsterFootsteps([monster]);
     expect(sounds[0]!.destroy).toHaveBeenCalledOnce();
     renderer.updateMonsterFootsteps([monster]);
