@@ -260,7 +260,7 @@ function sceneryLootKindForSeed(seed: number, definitionId?: string): LootKind {
 
 /** The occurrence roll is separate from the usual loot-type/rarity rolls. Persist the result at destruction. */
 export function bonusLootDrop(source: Monster | Decoration, namespace: string, stacks: number): LootItem | null {
-  const chance = powerupChance(stacks, 0.05);
+  const chance = powerupChance(stacks, 0.02);
   if (!chance || stableHash(`${namespace}|${source.id}|bonus-loot-chance`) % 10_000 >= chance * 10_000) return null;
   const seed = stableHash(`${namespace}|${source.id}|bonus-loot-kind`);
   const monster = "seed" in source;

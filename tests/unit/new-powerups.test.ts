@@ -245,9 +245,9 @@ describe("bonus loot", () => {
       expect(bonusLootDrop(source, "floor", 0)).toBeNull();
       const candidates = Array.from({ length: 10_000 }, (_, index) => ({ ...source, id: `source-${index}` }));
       const occasional = candidates.map(item => bonusLootDrop(item, "floor", 1)).filter(item => item !== null);
-      expect(occasional.length).toBeGreaterThan(400);
-      expect(occasional.length).toBeLessThan(600);
-      const guaranteed = candidates.map(item => bonusLootDrop(item, "floor", 20)!);
+      expect(occasional.length).toBeGreaterThan(150);
+      expect(occasional.length).toBeLessThan(250);
+      const guaranteed = candidates.map(item => bonusLootDrop(item, "floor", 50)!);
       const kinds = new Set(guaranteed.map(item => item.kind));
       expect(kinds).toEqual(new Set(["credit", "energy", "core", "medkit", "crystal", "weapon", "powerup"]));
       for (const kind of ["weapon", "powerup"] as const) {
@@ -257,8 +257,8 @@ describe("bonus loot", () => {
         expect(rare.every(item => kind === "weapon" ? item.weapon && item.weaponPlacement === "floor"
           : item.powerup && item.powerupPlacement === "floor")).toBe(true);
       }
-      expect(bonusLootDrop(source, "floor", 100)).toEqual(bonusLootDrop(source, "floor", 20));
-      expect(bonusLootDrop(source, "floor", 20)!.id).not.toBe(bonusLootDrop(source, "other-floor", 20)!.id);
+      expect(bonusLootDrop(source, "floor", 100)).toEqual(bonusLootDrop(source, "floor", 50));
+      expect(bonusLootDrop(source, "floor", 50)!.id).not.toBe(bonusLootDrop(source, "other-floor", 50)!.id);
     }
   });
 });
