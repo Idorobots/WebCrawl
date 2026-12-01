@@ -1372,7 +1372,7 @@ export class PhaserRenderer {
     this.illuminate(floor);
     floorContainer.add(floor);
     const damagedFloorTiles = this.addRoomFloorDetails(floorContainer, room);
-    this.addRoomFloorMarking(floorContainer, room);
+    if (room.sectionOf === undefined) this.addRoomFloorMarking(floorContainer, room);
     floorContainer.add(damagedFloorTiles);
     const statics: StaticObject[] = [floorContainer];
     const doors = this.roomDoors(room);
