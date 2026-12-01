@@ -228,7 +228,7 @@ export const MINIMAP_COLORS = {
   root: "#244d59",
   boss: "#782b39",
   border: "#568198",
-  door: "#e3bc76",
+  door: "#77909e",
   currentRoom: "#bafff1",
   downPortal: "#ff4fd8",
   upPortal: "#4d8dff",
