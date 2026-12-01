@@ -47,19 +47,34 @@ describe("combat powerup stacking", () => {
     expect(result).toHaveLength(7);
     expect(result.filter(item => projectiles.includes(item))).toHaveLength(5);
     expect(projectiles).toEqual(before);
-    expect(extraProjectiles(projectiles, 100, () => 0.999)).toHaveLength(10);
+    expect(extraProjectiles(projectiles, 100, () => { throw new Error("guaranteed bullets must not roll"); })).toHaveLength(55);
     expect(extraProjectiles(projectiles, 0, () => { throw new Error("no powerup must not roll"); })).toEqual(projectiles);
+  });
+
+  it("guarantees bonus bullets above 100% and rolls the remainder independently per original pellet", () => {
+    const projectiles = projectilesForWeapon(weaponForKind("scatter-array"), { x: 1, y: 0 });
+    const rolls = [0.49, 0.5, 0, 0.99, 0.25];
+    const random = vi.fn(() => rolls.shift()!);
+    const result = extraProjectiles(projectiles, 25, random);
+    expect(random).toHaveBeenCalledTimes(5);
+    expect(result).toHaveLength(18); // Five originals, ten guaranteed extras, three successful rolls.
+    expect(result.filter(item => projectiles.includes(item))).toHaveLength(5);
+    expect(extraProjectiles(projectiles, 20, () => { throw new Error("guaranteed bullets must not roll"); })).toHaveLength(15);
   });
 
   it.each(weaponKinds())("preserves the original %s pattern and each extra bullet's damage, speed and range", kind => {
     const projectiles = projectilesForWeapon(weaponForKind(kind), { x: 0, y: 1 }, 3);
-    const result = extraProjectiles(projectiles, 10, () => 0.5);
-    expect(result).toHaveLength(projectiles.length * 2);
+    const result = extraProjectiles(projectiles, 25, () => 0.49);
+    expect(result).toHaveLength(projectiles.length * 4);
     projectiles.forEach((original, index) => {
-      expect(result[index * 2]).toEqual(original);
-      expect(result[index * 2 + 1]).toMatchObject({ damage: original.damage, speed: original.speed,
-        range: original.range, radius: original.radius, lateralOffset: original.lateralOffset });
-      expect(Math.hypot(result[index * 2 + 1]!.direction.x, result[index * 2 + 1]!.direction.y)).toBeCloseTo(1);
+      expect(result[index * 4]).toEqual(original);
+      const extras = result.slice(index * 4 + 1, index * 4 + 4);
+      for (const extra of extras) {
+        expect(extra).toMatchObject({ damage: original.damage, speed: original.speed,
+          range: original.range, radius: original.radius, lateralOffset: original.lateralOffset });
+        expect(Math.hypot(extra.direction.x, extra.direction.y)).toBeCloseTo(1);
+      }
+      expect(new Set(extras.map(extra => `${extra.direction.x},${extra.direction.y}`)).size).toBe(3);
     });
   });
 

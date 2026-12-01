@@ -192,7 +192,7 @@ test("reveals every portal on the minimap once the floor is cleared, without map
 test("multiplies each shotgun pellet and spends one emergency energy per shot before the last ammo round", async ({ page }) => {
   await startGame(page);
   await pickup(page, "energy_ammo");
-  await stackPowerup(page, "shot_pattern", 10);
+  await stackPowerup(page, "shot_pattern", 20);
   const shots = await page.evaluate(() => {
     const api = (window as unknown as TestWindow).__webcrawlTest;
     api.equipWeapon("scatter-array", 2);
@@ -207,7 +207,7 @@ test("multiplies each shotgun pellet and spends one emergency energy per shot be
     return [fire(2), fire(1), fire(1), fire(1), fire(1)];
   });
   expect(shots.map(shot => shot.fired)).toEqual([true, true, true, true, true]);
-  expect(shots.map(shot => shot.volley)).toEqual(["10", "10", "10", "10", "10"]);
+  expect(shots.map(shot => shot.volley)).toEqual(["15", "15", "15", "15", "15"]);
   expect(shots.map(shot => shot.energy)).toEqual([3, 2, 1, 0, 0]);
   expect(shots.map(shot => shot.ammo)).toEqual(["1", "1", "1", "1", "infinite"]);
   expect(shots.at(-1)!.kind).toBe("pulse-rifle");
@@ -400,7 +400,7 @@ test("collects and stacks every power-up, preserves progression across floors, a
   const collected = await state();
   expect(collected).toMatchObject({
     maxHp: 14, maxEnergy: 14, damageMultiplier: 1.2,
-    walkSpeedMultiplier: 1.2, shotRateMultiplier: 1.2, criticalChance: 0.02,
+    walkSpeedMultiplier: 1.2, shotRateMultiplier: 1.2, criticalChance: 0.04,
     powerups: Object.fromEntries(POWERUP_KINDS.map(kind => [kind, 2])),
   });
   // Regeneration may already have ticked while slower browsers collect the remaining upgrades.

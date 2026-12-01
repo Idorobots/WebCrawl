@@ -72,7 +72,7 @@ export function collectPowerup(state: PlayerState, kind: PowerupKind): void {
     case "damage": state.damageMultiplier = 1 + stacks / 10; break;
     case "movement_speed": state.walkSpeedMultiplier = 1 + stacks / 10; break;
     case "shot_speed": state.shotRateMultiplier = 1 + stacks / 10; break;
-    case "critical_damage": state.criticalChance = Math.min(1, stacks / 100); break;
+    case "critical_damage": state.criticalChance = Math.min(1, stacks / 50); break;
     case "shot_aim": state.aimAid += 0.25; break;
   }
 }
@@ -98,23 +98,26 @@ export function powerupChance(stacks: number, chancePerStack = 0.1): number {
   return Math.min(1, Math.max(0, stacks) * chancePerStack);
 }
 
-/** Roll once for each original projectile; bonus bullets never recursively multiply. */
+/** Each ten stacks guarantees a bonus bullet; roll the remainder per original projectile. */
 export function extraProjectiles(
   projectiles: readonly WeaponProjectile[], stacks: number, random = Math.random,
 ): WeaponProjectile[] {
-  const chance = powerupChance(stacks);
-  if (!chance) return [...projectiles];
+  const guaranteed = Math.floor(Math.max(0, stacks) / 10);
+  const chance = Math.max(0, stacks) % 10 / 10;
+  if (!guaranteed && !chance) return [...projectiles];
   return projectiles.flatMap((projectile, index) => {
-    if (random() >= chance) return [projectile];
-    const angle = index % 2 ? -0.045 : 0.045;
-    const cosine = Math.cos(angle), sine = Math.sin(angle);
-    return [projectile, {
-      ...projectile,
-      direction: {
-        x: projectile.direction.x * cosine - projectile.direction.y * sine,
-        y: projectile.direction.x * sine + projectile.direction.y * cosine,
-      },
-    }];
+    const count = guaranteed + (chance > 0 && random() < chance ? 1 : 0);
+    return [projectile, ...Array.from({ length: count }, (_, bonusIndex) => {
+      const angle = ((index + bonusIndex) % 2 ? -1 : 1) * 0.045 * (Math.floor(bonusIndex / 2) + 1);
+      const cosine = Math.cos(angle), sine = Math.sin(angle);
+      return {
+        ...projectile,
+        direction: {
+          x: projectile.direction.x * cosine - projectile.direction.y * sine,
+          y: projectile.direction.x * sine + projectile.direction.y * cosine,
+        },
+      };
+    })];
   });
 }
 

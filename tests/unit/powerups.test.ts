@@ -73,7 +73,7 @@ describe("player power-ups", () => {
     expect(state.damageMultiplier).toBe(1.2);
     expect(state.shotRateMultiplier).toBe(1.2);
     expect(state.walkSpeedMultiplier).toBe(1.2);
-    expect(state.criticalChance).toBe(0.02);
+    expect(state.criticalChance).toBe(0.04);
     expect(ramPerPickup(state)).toBe(3);
     expect(bailoutDurationMs(state)).toBe(9_000);
     const projectile = projectilesForWeapon(DEFAULT_WEAPON, { x: 1, y: 0 }, 0)[0]!;
@@ -89,9 +89,13 @@ describe("player power-ups", () => {
     collectPowerup(state, "critical_damage");
     collectPowerup(state, "damage");
     const damage = playerAttackDamage(state, 2);
-    expect(criticalBulletDamage(state, damage, () => 0.009)).toBeCloseTo(6.6);
-    expect(criticalBulletDamage(state, damage, () => 0.01)).toBeCloseTo(2.2);
-    for (let index = 0; index < 110; index++) collectPowerup(state, "critical_damage");
+    expect(criticalBulletDamage(state, damage, () => 0.019)).toBeCloseTo(6.6);
+    expect(criticalBulletDamage(state, damage, () => 0.02)).toBeCloseTo(2.2);
+    for (let index = 0; index < 48; index++) collectPowerup(state, "critical_damage");
+    expect(state.criticalChance).toBe(0.98);
+    collectPowerup(state, "critical_damage");
+    expect(state.criticalChance).toBe(1);
+    collectPowerup(state, "critical_damage");
     expect(state.criticalChance).toBe(1);
     expect(criticalBulletDamage(state, damage, () => 0.999)).toBeCloseTo(6.6);
   });
