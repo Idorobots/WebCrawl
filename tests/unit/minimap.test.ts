@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildMinimapGeometry, DISCOVERED_MINIMAP_VISIBILITY, MINIMAP_COLORS, minimapMarkers, MinimapRenderer,
-  minimapVisibilityForPlayer,
+  minimapVisibilityForPlayer, MINIMAP_SCAN_BASE_RADIUS, MINIMAP_SCAN_RADIUS_PER_STACK,
 } from "../../src/client/render/minimap";
 import type { Decoration, Direction, DungeonLayout, GraphNode, LootItem, Monster, Stair } from "../../src/client/types";
 import { WORLD_GEOMETRY } from "../../src/client/domain/world-specs";
+import { ROOM_SIZE_PRESETS } from "../../src/client/domain/specs";
 
 function room(id: number, x: number, y = 0): GraphNode {
   return {
@@ -249,15 +250,15 @@ it("paints boss rooms red, portals as triangles and live dots, while caching geo
   expect(foreground.arc.mock.calls.at(-1)?.slice(0, 2)).toEqual(Object.values(buildMinimapGeometry(layout, revealed, 300, 300).project({ x: 300, y: 30 })));
   expect(canvas.width).toBe(600);
   renderer.render(layout, revealed, stairs, [], [], { x: 0, y: 0 }, unlockedVisibility);
-  expect(background.clearRect).toHaveBeenCalledTimes(1);
+  expect(background.clearRect).toHaveBeenCalledTimes(2);
   expect(foreground.arc.mock.calls.at(-1)?.slice(0, 2)).toEqual([150, 150]);
   canvas.clientWidth = canvas.clientHeight = 132;
   renderer.render(layout, revealed, stairs, [], [], { x: 0, y: 0 }, unlockedVisibility);
   expect(canvas.width).toBe(264);
-  expect(background.clearRect).toHaveBeenCalledTimes(2);
+  expect(background.clearRect).toHaveBeenCalledTimes(3);
   revealed.add(2);
   renderer.render(layout, revealed, stairs, [], [], { x: 0, y: 0 }, unlockedVisibility);
-  expect(background.clearRect).toHaveBeenCalledTimes(3);
+  expect(background.clearRect).toHaveBeenCalledTimes(4);
 });
 
 it.each<Direction>(["E", "S"])("draws %s direct-room doors over the current-room border, readable at mobile scale", direction => {
@@ -305,7 +306,7 @@ it("draws dormant enemies at their spawn positions in darker unexplored rooms wi
   const enemies = [monster("a", 1, 260, false, -40), monster("b", 1, 340, false, 50),
     monster("dead", 1, 300, true), monster("unmapped", 2, 900, false, 600)];
   const renderer = new MinimapRenderer(canvas as unknown as HTMLCanvasElement);
-  renderer.render(layout, revealed, [], [], enemies, { x: -300, y: 0 }, visibility);
+  renderer.render(layout, revealed, [], [], enemies, { x: -100, y: 0 }, visibility);
   expect(enemyDots).toEqual(enemies.slice(0, 2).map(enemy => Object.values(geometry.project(enemy))));
   expect(colors).toContain(MINIMAP_COLORS.scannedBoss);
   expect(colors).not.toContain(MINIMAP_COLORS.boss);
@@ -314,7 +315,7 @@ it("draws dormant enemies at their spawn positions in darker unexplored rooms wi
   expect(enemies.every(enemy => !enemy.active)).toBe(true);
   expect([...revealed]).toEqual([0]);
   revealed.add(1);
-  renderer.render(layout, revealed, [], [], enemies, { x: -300, y: 0 }, visibility);
+  renderer.render(layout, revealed, [], [], enemies, { x: -100, y: 0 }, visibility);
   expect(colors).toContain(MINIMAP_COLORS.boss);
 });
 
@@ -331,6 +332,73 @@ describe("minimap powerup composition", () => {
     };
   };
 
+  it("reaches the far side of the smallest adjacent room from just outside its door", () => {
+    const side = ROOM_SIZE_PRESETS.square.width;
+    const layout = directFloor("E");
+    layout.nodes[0]!.width = side;
+    layout.nodes[0]!.height = side;
+    layout.nodes[1]!.width = side;
+    layout.nodes[1]!.height = side;
+    layout.nodes[1]!.x = side;
+    const revealed = new Set([0]);
+    const player = { x: side / 2 - WORLD_GEOMETRY.segmentSize / 2, y: 0 };
+    const visibility = minimapVisibilityForPlayer(layout, revealed, { map_radar: 1, map_loot: 1 });
+    const geometry = buildMinimapGeometry(layout, revealed, 300, 300, visibility);
+    const item = pickup("far-wall", 1, side * 1.5 - WORLD_GEOMETRY.segmentSize / 2);
+    expect(MINIMAP_SCAN_BASE_RADIUS).toBe(side + WORLD_GEOMETRY.segmentSize);
+    expect(geometry.rooms.map(node => node.id)).toEqual([0]);
+    const markers = minimapMarkers(geometry, revealed, [], [item], [monster("far-wall", 1, item.x)], visibility, [], player);
+    expect(markers.pickups).toEqual([item]);
+    expect(markers.monsters).toHaveLength(1);
+  });
+
+  it("increases each scan radius per stack, tracks movement, and shows loot and portals in hidden rooms", () => {
+    const layout = floor();
+    const revealed = new Set([0]);
+    const near = MINIMAP_SCAN_BASE_RADIUS;
+    const beyond = near + MINIMAP_SCAN_RADIUS_PER_STACK;
+    expect(MINIMAP_SCAN_RADIUS_PER_STACK).toBe(320);
+    const player = { x: -300, y: 0 };
+    const loot = [pickup("edge", 1, player.x + near), pickup("next", 1, player.x + beyond),
+      pickup("far", 2, 900, 600)];
+    const monsters = loot.map(item => monster(item.id, item.roomId, item.x, false, item.y));
+    const stairs = [{ ...portal("near", 1, "down"), x: loot[0]!.x },
+      { ...portal("far", 2, "down"), x: loot[2]!.x, y: loot[2]!.y }];
+    const vending = loot.map(item => ({ ...item, vendingKind: "medical", destroyed: false } as Decoration));
+    const first = minimapVisibilityForPlayer(layout, revealed, { map_radar: 1, map_loot: 1 });
+    const geometry = buildMinimapGeometry(layout, revealed, 300, 300, first);
+    expect(geometry.rooms.map(node => node.id)).toEqual([0]);
+    const scan = (visibility: ReturnType<typeof minimapVisibilityForPlayer>, position = player) =>
+      minimapMarkers(geometry, revealed, stairs, loot, monsters, visibility, vending, position);
+    expect(scan(first).pickups.map(item => item.id)).toEqual(["edge"]);
+    expect(scan(first).monsters.map(item => item.id)).toEqual(["edge"]);
+    expect(scan(first).portals).toHaveLength(1);
+    expect(scan(first).vending.map(item => item.id)).toEqual(["edge"]);
+
+    const moreRadar = minimapVisibilityForPlayer(layout, revealed, { map_radar: 2, map_loot: 1 });
+    expect(scan(moreRadar).monsters.map(item => item.id)).toEqual(["edge", "next"]);
+    expect(scan(moreRadar).pickups.map(item => item.id)).toEqual(["edge"]);
+    const moreLoot = minimapVisibilityForPlayer(layout, revealed, { map_radar: 1, map_loot: 2 });
+    expect(scan(moreLoot).monsters.map(item => item.id)).toEqual(["edge"]);
+    expect(scan(moreLoot).pickups.map(item => item.id)).toEqual(["edge", "next"]);
+    expect(scan(moreLoot).vending.map(item => item.id)).toEqual(["edge", "next"]);
+    expect(scan(first, { x: 300, y: 0 }).pickups.map(item => item.id)).toEqual(["edge", "next"]);
+    expect(scan(first, { x: 3_000, y: 0 }).pickups).toEqual([]);
+    expect([...revealed]).toEqual([0]);
+    expect(monsters.every(item => !item.active)).toBe(true);
+  });
+
+  it("reveals every portal after the boss dies regardless of the loot radius", () => {
+    const layout = floor();
+    const revealed = new Set([0]);
+    const stairs = [{ ...portal("near", 1, "up"), x: 300 }, { ...portal("far", 2, "down"), x: 900, y: 600 }];
+    const opened = minimapVisibilityForPlayer(layout, revealed, { map_loot: 1 }, true,
+      new Set(stairs.map(stair => stair.roomId)));
+    const geometry = buildMinimapGeometry(layout, revealed, 300, 300, opened);
+    expect(minimapMarkers(geometry, revealed, stairs, [], [], opened, [], { x: -300, y: 0 }).portals)
+      .toHaveLength(2);
+  });
+
   it("stacks expansion by connected-room hops, handles cycles and does not mutate exploration", () => {
     const floor = layout();
     const revealed = new Set([0]);
@@ -345,28 +413,30 @@ describe("minimap powerup composition", () => {
     expect([...revealed]).toEqual([0]);
   });
 
-  it("requires radar and RAG independently, in explored and expansion-mapped rooms", () => {
+  it("scans nearby markers independently of room mapping, with separate radar and loot upgrades", () => {
     const floor = layout();
     const revealed = new Set([0]);
     const monsters = [monster("known", 0, 0), monster("scanned", 1, 200), monster("far", 2, 700)];
     const loot = [pickup("known", 0, 0), pickup("scanned", 1, 200), pickup("far", 2, 700)];
-    const stairs = [portal("known", 0, "up"), portal("scanned", 1, "down"), portal("far", 2, "down")];
+    const stairs = [portal("known", 0, "up"), { ...portal("scanned", 1, "down"), x: 200 },
+      { ...portal("far", 2, "down"), x: 700 }];
     const vending = [0, 1, 2].map(id => ({ id: `vending-${id}`, roomId: id, x: floor.nodes[id]!.x, y: 0,
       vendingKind: "medical", destroyed: false } as Decoration));
     for (const expansion of [0, 1]) for (const radar of [0, 1]) for (const rag of [0, 1]) {
       const visibility = minimapVisibilityForPlayer(floor, revealed, { map_expansion: expansion, map_radar: radar, map_loot: rag });
       const geometry = buildMinimapGeometry(floor, revealed, 300, 300, visibility);
-      const markers = minimapMarkers(geometry, revealed, stairs, loot, monsters, visibility, vending);
-      expect(markers.monsters).toHaveLength(radar ? 1 + expansion : 0);
-      expect(markers.pickups).toHaveLength(rag ? 1 + expansion : 0);
-      expect(markers.portals).toHaveLength(rag ? 1 + expansion : 0);
-      expect(markers.vending).toHaveLength(rag ? 1 + expansion : 0);
+      const markers = minimapMarkers(geometry, revealed, stairs, loot, monsters, visibility, vending, { x: 0, y: 0 });
+      expect(markers.monsters).toHaveLength(radar ? 2 : 0);
+      expect(markers.pickups).toHaveLength(rag ? 2 : 0);
+      expect(markers.portals).toHaveLength(rag ? 2 : 0);
+      expect(markers.vending).toHaveLength(rag ? 2 : 0);
+      expect(geometry.rooms.map(node => node.id)).toEqual(expansion ? [0, 1] : [0]);
       expect(visibility.bossArena(floor.nodes[1]!)).toBe(Boolean(radar));
     }
     vending[0]!.destroyed = true;
     const visibility = minimapVisibilityForPlayer(floor, revealed, { map_loot: 1 });
     expect(minimapMarkers(buildMinimapGeometry(floor, revealed, 300, 300, visibility), revealed,
-      [], [], [], visibility, vending).vending).toEqual([]);
+      [], [], [], visibility, vending).vending.map(item => item.id)).toEqual(["vending-1"]);
     expect(monsters.every(item => !item.active)).toBe(true);
     expect([...revealed]).toEqual([0]);
   });
@@ -397,10 +467,10 @@ describe("minimap powerup composition", () => {
     const monsters = [monster("regular", 1, 200), { ...monster("mini", 1, 210), miniboss: true },
       { ...monster("boss", 1, 220), bossKind: "glm-hunter" as const }, monster("dead", 1, 200, true),
       monster("known", 0, 0), monster("far", 2, 700)];
-    expect(minimapMarkers(geometry, revealed, [], [], monsters, visibility).monsterCounts)
+    expect(minimapMarkers(geometry, revealed, [], [], monsters, visibility, [], { x: 0, y: 0 }).monsterCounts)
       .toEqual([{ room: floor.nodes[1], count: 3 }]);
     monsters[0]!.dead = true;
-    expect(minimapMarkers(geometry, revealed, [], [], monsters, visibility).monsterCounts[0]!.count).toBe(2);
+    expect(minimapMarkers(geometry, revealed, [], [], monsters, visibility, [], { x: 0, y: 0 }).monsterCounts[0]!.count).toBe(2);
     expect(minimapVisibilityForPlayer(floor, revealed, { map_radar: 20 }).room(floor.nodes[2]!, revealed)).toBe(false);
     expect([...revealed]).toEqual([0]);
   });

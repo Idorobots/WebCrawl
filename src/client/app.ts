@@ -783,7 +783,7 @@ function updateCameraForPlayer(immediate = false): void {
 function renderSideMinimap(): void {
   if (!currentLayout || gameUi.hidden || minimapActivityHidden) return;
   const portalsOpen = currentStairs.some(stair => stair.type === "down" && stair.enabled);
-  const key = `${[...visitedRooms].join(",")}|${[...visitedCorridors].join(",")}|${playerState.powerups.map_expansion ?? 0}|${Boolean(playerState.powerups.map_radar)}|${Boolean(playerState.powerups.map_loot)}|${portalsOpen}`;
+  const key = `${[...visitedRooms].join(",")}|${[...visitedCorridors].join(",")}|${playerState.powerups.map_expansion ?? 0}|${playerState.powerups.map_radar ?? 0}|${playerState.powerups.map_loot ?? 0}|${portalsOpen}`;
   if (minimapVisibilityLayout !== currentLayout || minimapVisibilityKey !== key) {
     minimapVisibilityLayout = currentLayout;
     minimapVisibilityKey = key;

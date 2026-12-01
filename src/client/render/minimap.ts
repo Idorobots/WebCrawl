@@ -1,15 +1,15 @@
 import { pointInCorridor, pointInRoomFloor, roomContainingFloorPoint } from "../domain/geometry";
-import { WORLD_GEOMETRY } from "../domain/world-specs";
+import { ROOM_SIZE_PRESETS, WORLD_GEOMETRY } from "../domain/world-specs";
 import type { Decoration, DungeonLayout, GraphNode, LayoutLink, LootItem, Monster, Point, PowerupKind, Stair } from "../types";
 
 /** Map powerups can replace individual visibility rules without changing discovery. */
 export interface MinimapVisibility {
   room(room: GraphNode, revealed: ReadonlySet<number>): boolean;
   corridor(link: LayoutLink, revealed: ReadonlySet<number>): boolean;
-  pickup(item: LootItem, locationRevealed: boolean, revealed: ReadonlySet<number>): boolean;
-  monster(monster: Monster, locationRevealed: boolean, revealed: ReadonlySet<number>): boolean;
-  portal(stair: Stair, locationRevealed: boolean, revealed: ReadonlySet<number>): boolean;
-  vending(item: Decoration, locationRevealed: boolean, revealed: ReadonlySet<number>): boolean;
+  pickup(item: LootItem, locationRevealed: boolean, revealed: ReadonlySet<number>, player: Point): boolean;
+  monster(monster: Monster, locationRevealed: boolean, revealed: ReadonlySet<number>, player: Point): boolean;
+  portal(stair: Stair, locationRevealed: boolean, revealed: ReadonlySet<number>, player: Point): boolean;
+  vending(item: Decoration, locationRevealed: boolean, revealed: ReadonlySet<number>, player: Point): boolean;
   bossArena(room: GraphNode): boolean;
   countMonsters(room: GraphNode): boolean;
 }
@@ -24,6 +24,16 @@ export const DISCOVERED_MINIMAP_VISIBILITY: MinimapVisibility = {
   bossArena: () => false,
   countMonsters: () => false,
 };
+
+// A scan from just outside a doorway reaches the far side of the smallest (square) room.
+export const MINIMAP_SCAN_BASE_RADIUS = Math.max(ROOM_SIZE_PRESETS.square.width, ROOM_SIZE_PRESETS.square.height) + WORLD_GEOMETRY.segmentSize;
+export const MINIMAP_SCAN_RADIUS_PER_STACK = 320;
+
+function withinScanRadius(item: Point, player: Point, stacks: number): boolean {
+  if (stacks <= 0) return false;
+  const radius = MINIMAP_SCAN_BASE_RADIUS + (stacks - 1) * MINIMAP_SCAN_RADIUS_PER_STACK;
+  return Math.hypot(item.x - player.x, item.y - player.y) <= radius;
+}
 
 /** Mapping is knowledge only: never mutate visited rooms or activate their monsters. */
 export function minimapVisibilityForPlayer(
@@ -53,20 +63,20 @@ export function minimapVisibilityForPlayer(
     }
     frontier = next;
   }
-  const radar = (powerups.map_radar ?? 0) > 0;
-  const rag = (powerups.map_loot ?? 0) > 0;
+  const radar = powerups.map_radar ?? 0;
+  const rag = powerups.map_loot ?? 0;
   return {
     room: room => mapped.has(room.id) || (portalsOpen && portalRoomIds.has(room.id)),
     corridor: link => (link.direct || !discoveredCorridors
       ? revealed.has(link.source.id) || revealed.has(link.target.id)
       : discoveredCorridors.has(link.id)) ||
       (depth > 0 && mapped.has(link.source.id) && mapped.has(link.target.id)),
-    pickup: (_item, visible) => rag && visible,
-    monster: (_monster, visible) => radar && visible,
-    portal: (_stair, visible) => portalsOpen || (rag && visible),
-    vending: (_item, visible) => rag && visible,
-    bossArena: () => radar,
-    countMonsters: () => radar,
+    pickup: (item, _visible, _revealed, player) => withinScanRadius(item, player, rag),
+    monster: (monster, _visible, _revealed, player) => withinScanRadius(monster, player, radar),
+    portal: (stair, _visible, _revealed, player) => portalsOpen || withinScanRadius(stair, player, rag),
+    vending: (item, _visible, _revealed, player) => withinScanRadius(item, player, rag),
+    bossArena: () => radar > 0,
+    countMonsters: () => radar > 0,
   };
 }
 
@@ -171,6 +181,7 @@ export function minimapMarkers(
   monsters: readonly Monster[],
   visibility = DISCOVERED_MINIMAP_VISIBILITY,
   vendingMachines: readonly Decoration[] = [],
+  player: Point = { x: 0, y: 0 },
 ): {
   portals: Array<{ room: GraphNode; up: boolean; down: boolean }>;
   pickups: LootItem[]; monsters: Monster[]; vending: Decoration[];
@@ -178,30 +189,34 @@ export function minimapMarkers(
 } {
   const portals = new Map<number, { room: GraphNode; up: boolean; down: boolean }>();
   for (const stair of stairs) {
-    if (!geometry.roomIds.has(stair.roomId) || !visibility.portal(stair, true, revealed)) continue;
+    const room = geometry.roomsById.get(stair.roomId);
+    if (!room) continue;
+    if (!visibility.portal(stair, geometry.roomIds.has(stair.roomId), revealed, player)) continue;
     let marker = portals.get(stair.roomId);
     if (!marker) {
-      marker = { room: geometry.roomsById.get(stair.roomId)!, up: false, down: false };
+      marker = { room, up: false, down: false };
       portals.set(stair.roomId, marker);
     }
     marker[stair.type] = true;
   }
   const visibleMonsters = monsters.filter(monster => !monster.dead &&
-    visibility.monster(monster, locationIsRevealed(geometry, monster, monster.roomId), revealed));
+    visibility.monster(monster, locationIsRevealed(geometry, monster, monster.roomId), revealed, player));
   const counts = new Map<number, number>();
   for (const room of geometry.rooms) {
     if (!revealed.has(room.id) && visibility.countMonsters(room)) counts.set(room.id, 0);
   }
   for (const monster of visibleMonsters) {
     const room = roomForMinimapPoint(geometry, monster, monster.roomId);
-    if (room && !revealed.has(room.id)) counts.set(room.id, (counts.get(room.id) ?? 0) + 1);
+    if (room && geometry.roomIds.has(room.id) && !revealed.has(room.id)) {
+      counts.set(room.id, (counts.get(room.id) ?? 0) + 1);
+    }
   }
   return {
     portals: [...portals.values()],
-    pickups: loot.filter(item => visibility.pickup(item, locationIsRevealed(geometry, item, item.roomId), revealed)),
+    pickups: loot.filter(item => visibility.pickup(item, locationIsRevealed(geometry, item, item.roomId), revealed, player)),
     monsters: visibleMonsters,
     vending: vendingMachines.filter(item => !item.destroyed && item.vendingKind &&
-      visibility.vending(item, locationIsRevealed(geometry, item, item.roomId), revealed)),
+      visibility.vending(item, locationIsRevealed(geometry, item, item.roomId), revealed, player)),
     monsterCounts: [...counts].map(([id, count]) => ({ room: geometry.roomsById.get(id)!, count })),
   };
 }
@@ -234,6 +249,7 @@ export class MinimapRenderer {
   private width = 0;
   private height = 0;
   private ratio = 0;
+  private markerBoundsKey = "";
 
   constructor(private canvas: HTMLCanvasElement) {}
 
@@ -258,14 +274,52 @@ export class MinimapRenderer {
       this.canvas.width = this.background.width = Math.round(width * ratio);
       this.canvas.height = this.background.height = Math.round(height * ratio);
     }
-    if (resized || this.geometry?.layout !== layout || this.visibility !== visibility ||
-        this.revealed.size !== revealed.size || [...revealed].some(id => !this.revealed.has(id))) {
+    let redrawBackground = resized || this.geometry?.layout !== layout || this.visibility !== visibility ||
+      this.revealed.size !== revealed.size || [...revealed].some(id => !this.revealed.has(id));
+    if (redrawBackground) {
       this.geometry = buildMinimapGeometry(layout, revealed, width, height, visibility);
       this.revealed = new Set(revealed);
       this.visibility = visibility;
-      this.renderBackground();
     }
     const geometry = this.geometry!;
+    const markers = minimapMarkers(geometry, revealed, stairs, loot, monsters, visibility, vendingMachines, player);
+    const markerPoints: Point[] = [
+      ...markers.pickups, ...markers.monsters, ...markers.vending, ...markers.portals.map(marker => marker.room),
+    ];
+    const boundsKey = markerPoints.map(point => `${point.x},${point.y}`).join("|");
+    if (boundsKey !== this.markerBoundsKey) {
+      this.markerBoundsKey = boundsKey;
+      redrawBackground = true;
+    }
+    if (redrawBackground) {
+      let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+      const include = (point: Point): void => {
+        left = Math.min(left, point.x); right = Math.max(right, point.x);
+        top = Math.min(top, point.y); bottom = Math.max(bottom, point.y);
+      };
+      for (const room of geometry.rooms) {
+        include({ x: room.x - room.width / 2, y: room.y - room.height / 2 });
+        include({ x: room.x + room.width / 2, y: room.y + room.height / 2 });
+      }
+      for (const link of geometry.links) {
+        if (!link.direct) for (const point of link.points) {
+          include({ x: point.x - link.width / 2, y: point.y - link.width / 2 });
+          include({ x: point.x + link.width / 2, y: point.y + link.width / 2 });
+        }
+      }
+      for (const point of markerPoints) include(point);
+      const hasBounds = Number.isFinite(left);
+      const center = hasBounds ? { x: (left + right) / 2, y: (top + bottom) / 2 } : { x: 0, y: 0 };
+      const padding = Math.min(18, Math.min(width, height) * 0.06);
+      geometry.scale = hasBounds
+        ? Math.max(0, geometry.radius - padding) / Math.max(1, Math.hypot(right - left, bottom - top) / 2)
+        : 1;
+      geometry.project = point => ({
+        x: geometry.center.x + (point.x - center.x) * geometry.scale,
+        y: geometry.center.y + (point.y - center.y) * geometry.scale,
+      });
+      this.renderBackground();
+    }
     const context = this.canvas.getContext("2d");
     if (!context) return;
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -293,7 +347,6 @@ export class MinimapRenderer {
       context.lineTo(position.x + (door.vertical ? 0 : halfDoor), position.y + (door.vertical ? halfDoor : 0));
       context.stroke();
     }
-    const markers = minimapMarkers(geometry, revealed, stairs, loot, monsters, visibility, vendingMachines);
     this.canvas.dataset.mappedRooms = String(geometry.rooms.length);
     this.canvas.dataset.monsters = String(markers.monsters.length);
     this.canvas.dataset.portals = String(markers.portals.reduce((count, marker) => count + Number(marker.up) + Number(marker.down), 0));
@@ -352,6 +405,7 @@ export class MinimapRenderer {
     this.geometry = null;
     this.revealed = new Set();
     this.visibility = null;
+    this.markerBoundsKey = "";
     const context = this.canvas.getContext("2d");
     context?.setTransform(1, 0, 0, 1, 0, 0);
     context?.clearRect(0, 0, this.canvas.width, this.canvas.height);
