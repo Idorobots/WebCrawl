@@ -1297,11 +1297,12 @@ We'll need the following additions to the player state:
 * Gameplay mechanics
 - Make it possible to shoot at the floor - each player bullet spawned should be emitted towards a target point. If it intersects a blocking scenery/enemies then it deals damage to those. Non-blocking scenery doesn't get damaged, unless explicitly targetted.
 - Powerup vending machine?
-- Something with pipes and water - having to repair pipeline sections & cables to power a datacenter.
+- Something with pipes and water - having to repair pipeline sections & cables to power a datacenter. Pipes & wires should connect the DC to scenery items related to that function. Supplying water to the DC should make the plants die on the level. Supplying power to the DC should turn off all medical equipment. Player get's a reward of ramsticks and powerups.
 - Doors that require a key-card that needs to be found somewhere on the level.
 - Make security doors probability dependent on the floor level.
 - Make ambush rooms probability dependent on the floor level.
 - Ambush rooms should have a bait in them - loot, low probability of powerups & weapons on a pedestal (similar to the imge rooms).
+- Ammo bar should always have 100 units and weapons should consume different ammunts.
 
 * DONE UI improvements
 :LOGBOOK:
@@ -1405,7 +1406,9 @@ The mini-map-related powerups should combine seamlessly - when a radar is active
 - Automatic bailout - whenever the player is about to die and has crystals, they are used.
 - Economic crysis -  longers/stronger eneryg dash per energy unit
 - Tarrifs - Bullets circling the player dealing damage to the enemies
+- United Healthcare - use health instead of ammo
 - Time slowdown during dash/govt bailout
+
 - Powerups rendering information on the gameplay area - arrows pointing towards the boss/portals, etc.
 
 * More varied weapons
@@ -1427,7 +1430,7 @@ Themes:
 - Aliens
 
 Types:
-- Doesn't damage the player, but traps them.
+- Doesn't damage the player, but stuns/slows/traps them.
 - Delayed damage (for instance throwing granades)
 - Fanout walking shooters
 
@@ -1470,15 +1473,6 @@ Types:
 - Energy-for-ammo powerup should decrease the cost when stacked. Potentially, replace with just energy crate returning X ammo.
 - Boss arenas sometimes are not the farthest room and have additional corridors attached to them (screenshot).
 
-* Bugs
-- It's possible to shoot through the doors when the player is standing right behind the blocked door area.
-- During energy dash, the player should not pick up pickups.
-- Bullet stun and slowdown offects should stack for longer effect.
-- Hovering over HUD panels makes the flashlight cursor return to center. All UI elements should behave just like the minimap.
-- Sometimes vending machines are absent, but the price panel still appears.
-- Loot reveal powerup doesn't stack.
-- Luck powerup is too OP
-
 * DONE Enemy rebalance
 :LOGBOOK:
 - State "DONE"       from              [2026-10-04 Sun 14:05]
@@ -1509,6 +1503,7 @@ Types:
 - Higher level walkers should have a dash ability - when close to a player they should dash towards them and deal damage when the dash connects. The dash distance should be based on the mosters speed and it should have a cooldown (same as regular attacks). Just some of the walkers should have the ability. These walkers should start at floors above 3.
 - Additional fanout walking shooter - let's add a shooter scout and heavy with a fanout bullet pattern. These should shoot more
 slowly from further away. Let's start with 3 bullets and increase that by 1 bullet per floor above floor 3.
+- Monsters should shoot at barrels near the player for extra damage.
 
 * Enemy rebalance continued
 - Sentries should be placed towards the room corners when generating rooms. Sentries should not be placed in corridors.
@@ -1724,3 +1719,23 @@ Do not run the e2e tests. I'll do this as a last step.
 :END:
 - Sounds fade too aggresivelly, make the "hearing" distance 1.5 times larger.
 - Monsters sometimes fail to attack the player and instead go for the security door even though player is accessible.
+* DONE Bugs
+:LOGBOOK:
+- State "DONE"       from              [2026-12-01 Tue 10:50]
+:END:
+- Compound rooms get static lables in extra chambers.
+- Luck powerup is too OP
+- Loot reveal powerup doesn't stack.
+
+* CANCELLED Bugs
+:LOGBOOK:
+- State "CANCELLED"  from              [2026-12-01 Tue 10:50] \\
+  Nah
+:END:
+- During energy dash, the player should not pick up pickups.
+- Bullet stun and slowdown offects should stack for longer effect.
+
+* Bugs
+- It's possible to shoot through the doors when the player is standing right behind the blocked door area.
+- Hovering over HUD panels makes the flashlight cursor return to center. All UI elements should behave just like the minimap.
+- Sometimes vending machines are absent, but the price panel still appears.
